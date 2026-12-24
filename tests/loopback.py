@@ -91,8 +91,9 @@ def no_dial(s):
         assert not sel.select(0.1), "a refused request reached the configured backend"
 
 @contextlib.contextmanager
-def proxy(exe, upstream, ms):
+def proxy(exe, upstream, ms, protocol=None):
     cmd = [exe, "--upstream-port", str(upstream), "--listen-port", "0", "--timeout-ms", str(ms)]
+    if protocol is not None: cmd += ["--protocol", protocol]
     kw = {}
     if sys.platform.startswith("linux"):
         import resource

@@ -3,11 +3,12 @@ use session
 
 fn run() -> int {
     let argv = os.args()
-    let usage = "usage: yavo-proxy --upstream-port N [--listen-port N] [--timeout-ms N]\n"
+    let usage = "usage: yavo-proxy --upstream-port N [--listen-port N] [--timeout-ms N] [--protocol http|socks5]\n"
     if args.isHelp(argv) { return args.writeHelp(usage) }
     var backend = -1
     var listen = -1
     var deadline = -1
+    var mode = -1
     var i = 1
     while i < argv.len() {
         if argv[i] == "--upstream-port" {
@@ -16,6 +17,14 @@ fn run() -> int {
             if !args.takeInt(argv, &i, &listen, 0, 65535) { return args.badUsage(usage) }
         } else if argv[i] == "--timeout-ms" {
             if !args.takeInt(argv, &i, &deadline, 50, 60000) { return args.badUsage(usage) }
+        } else if argv[i] == "--protocol" {
+            if mode != -1 || i + 1 >= argv.len() { return args.badUsage(usage) }
+            if argv[i + 1] == "http" {
+                mode = 0
+            } else if argv[i + 1] == "socks5" {
+                mode = 1
+            } else { return args.badUsage(usage) }
+            i += 2
         } else { return args.badUsage(usage) }
     }
     if backend < 1 { return args.badUsage(usage) }
@@ -37,7 +46,7 @@ fn run() -> int {
         eprintln("server setup failed")
         return 1
     }
-    let handler = Handler{port: backend, authority: format("127.0.0.1:${backend}"), timeoutMs: deadline}
+    let handler = Handler{port: backend, authority: format("127.0.0.1:${backend}"), timeoutMs: deadline, socks: mode == 1}
     io.writeAll(format("listen=127.0.0.1:${bound}\n")) catch _ { return 1 }
     netserve.serve(server, listener, handler, 100) catch _ {
         eprintln("serve failed")

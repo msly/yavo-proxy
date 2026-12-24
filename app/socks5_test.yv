@@ -1,0 +1,43 @@
+use socks5
+
+fn main() {
+    let empty: Vec[byte] = []
+    let noauth: Vec[byte] = [0]
+    let other: Vec[byte] = [1, 2, 255]
+    let mixed: Vec[byte] = [2, 0, 1]
+    assert(socks5.selectMethod(empty) == 255)
+    assert(socks5.selectMethod(noauth) == 0)
+    assert(socks5.selectMethod(other) == 255)
+    assert(socks5.selectMethod(mixed) == 0)
+    let h: Vec[byte] = [5, 1, 0, 1]
+    let good: Vec[byte] = [127, 0, 0, 1, 24, 137]
+    let wrongPort: Vec[byte] = [127, 0, 0, 1, 24, 138]
+    let wrongAddress: Vec[byte] = [127, 0, 0, 2, 24, 137]
+    let zeroPort: Vec[byte] = [127, 0, 0, 1, 0, 0]
+    let short: Vec[byte] = [127, 0, 0, 1, 24]
+    assert(socks5.requestCode(h, good, 6281) == 0)
+    assert(socks5.requestCode(h, wrongPort, 6281) == 2)
+    assert(socks5.requestCode(h, wrongAddress, 6281) == 2)
+    assert(socks5.requestCode(h, zeroPort, 0) == 2)
+    assert(socks5.requestCode(h, short, 6281) == 1)
+    let bind: Vec[byte] = [5, 2, 0, 1]
+    let udp: Vec[byte] = [5, 3, 0, 1]
+    let version: Vec[byte] = [4, 1, 0, 1]
+    let reserved: Vec[byte] = [5, 1, 1, 1]
+    let unknown: Vec[byte] = [5, 1, 0, 2]
+    assert(socks5.requestCode(bind, good, 6281) == 7)
+    assert(socks5.requestCode(udp, good, 6281) == 7)
+    assert(socks5.requestCode(version, good, 6281) == 1)
+    assert(socks5.requestCode(reserved, good, 6281) == 1)
+    assert(socks5.requestCode(unknown, empty, 6281) == 8)
+    let name: Vec[byte] = [5, 1, 0, 3]
+    let hostname: Vec[byte] = [1, 97, 24, 137]
+    let emptyDomain: Vec[byte] = [0, 24, 137]
+    let ipv6: Vec[byte] = [5, 1, 0, 4]
+    let address6: Vec[byte] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 24, 137]
+    assert(socks5.requestCode(name, hostname, 6281) == 8)
+    assert(socks5.requestCode(name, emptyDomain, 6281) == 1)
+    assert(socks5.requestCode(ipv6, address6, 6281) == 8)
+    assert(socks5.requestCode(ipv6, good, 6281) == 1)
+    println("socks5: 18 protocol checks passed")
+}

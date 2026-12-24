@@ -1,6 +1,7 @@
 use std/{net, netserve, tcp}
 use protocol
 use relay
+use socks5
 
 fn textReply(client: Stream, text: str, ms: int) -> () ! tcp.Error {
     var bytes: Vec[byte] = []
@@ -94,8 +95,14 @@ pub struct Handler: StreamHandler {
     port: int
     authority: String
     timeoutMs: int
+    socks: bool
     fn handle(self, stream: Stream) -> ServeAction {
-        serveOne(stream, self.port, self.authority, tcp.nowMs() + self.timeoutMs)
+        let end = tcp.nowMs() + self.timeoutMs
+        if self.socks {
+            socks5.serveOne(stream, self.port, end)
+        } else {
+            serveOne(stream, self.port, self.authority, end)
+        }
         return .Continue
     }
 }

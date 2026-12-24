@@ -1,0 +1,117 @@
+use std/{net, tcp}
+use relay
+
+// Only method 0, no authentication. The caller limits the listener to IPv4
+// loopback and compares every request against an operator-selected endpoint.
+pub fn selectMethod(methods: []byte) -> byte {
+    if methods.len() == 0 || methods.len() > 255 { return 255 }
+    for i in 0..methods.len() { if methods[i] == 0 { return 0 } }
+    return 255
+}
+
+// The address field includes its port, and, for ATYP 3, its length octet.
+// Code 0 authorizes dialing the preconfigured endpoint, not the supplied bytes.
+pub fn requestCode(head: []byte, address: []byte, port: int) -> byte {
+    if head.len() != 4 || head[0] != 5 || head[2] != 0 { return 1 }
+    let atyp = head[3]
+    if atyp == 1 {
+        if address.len() != 6 { return 1 }
+    } else if atyp == 4 {
+        if address.len() != 18 { return 1 }
+    } else if atyp == 3 {
+        if address.len() < 1 || address[0] == 0 || address.len() != int(address[0]) + 3 { return 1 }
+    } else { return 8 }
+    if head[1] != 1 { return 7 }
+    if atyp != 1 { return 8 }
+    let requested = int(address[4]) * 256 + int(address[5])
+    if address[0] != 127 || address[1] != 0 || address[2] != 0 || address[3] != 1 ||
+        requested == 0 || requested != port { return 2 }
+    return 0
+}
+
+// Never read ahead of a protocol field. Coalesced tunnel data remains in TCP
+// for the shared relay. A short read is not EOF and does not renew the budget.
+fn readExact(client: Stream, need: int, end: int) -> Vec[byte] ! tcp.Error {
+    var out: Vec[byte] = []
+    out.reserve(need)
+    var chunk: Vec[byte] = []
+    chunk.reserve(need)
+    while out.len() < need {
+        let ms = try relay.remaining(end)
+        let n = try net.readInto(client, &chunk, need - out.len(), ms)
+        if n == 0 { return err(.Closed) }
+        for i in 0..n { out.push(chunk[i]) }
+    }
+    return out
+}
+
+fn readAddress(client: Stream, atyp: byte, end: int) -> Vec[byte] ! tcp.Error {
+    if atyp == 1 { return readExact(client, 6, end) }
+    if atyp == 4 { return readExact(client, 18, end) }
+    if atyp == 3 {
+        var prefix = try readExact(client, 1, end)
+        let n = int(prefix[0])
+        let rest = try readExact(client, n + 2, end)
+        for i in 0..rest.len() { prefix.push(rest[i]) }
+        return prefix
+    }
+    let empty: Vec[byte] = []
+    return empty
+}
+
+fn reply(client: Stream, code: byte, ms: int) -> () ! tcp.Error {
+    // The frozen net API does not expose getsockname on Stream. Report the
+    // conventional unspecified bound endpoint, not the remote target or an
+    // invented ephemeral port. See README for the RFC field limitation.
+    let msg: Vec[byte] = [5, code, 0, 1, 0, 0, 0, 0, 0, 0]
+    return net.write(client, msg, ms)
+}
+
+fn fail(client: Stream, code: byte) { let _ = reply(client, code, 100) }
+
+pub fn serveOne(client: Stream, port: int, end: int) {
+    let greeting = readExact(client, 2, end) catch _ { return }
+    if greeting[0] != 5 { return }
+    let methods = readExact(client, int(greeting[1]), end) catch _ { return }
+    let method = selectMethod(methods)
+    let chosen: Vec[byte] = [5, method]
+    let ms = relay.remaining(end) catch _ { return }
+    net.write(client, chosen, ms) catch _ { return }
+    if method != 0 { return }
+
+    let head = readExact(client, 4, end) catch _ {
+        fail(client, 1)
+        return
+    }
+    if head[0] != 5 || head[2] != 0 {
+        fail(client, 1)
+        return
+    }
+    let address = readAddress(client, head[3], end) catch _ {
+        fail(client, 1)
+        return
+    }
+    let code = requestCode(head, address, port)
+    if code != 0 {
+        fail(client, code)
+        return
+    }
+
+    // The dial endpoint is never assembled from client-controlled bytes.
+    let left = relay.remaining(end) catch _ {
+        fail(client, 1)
+        return
+    }
+    let peer = net.connect(Endpoint{ip: "127.0.0.1".toString(), port: port}, left) catch _ {
+        // tcp.Error does not classify all platform-specific connection errors.
+        // Report general SOCKS failure, not an unproven specific OS diagnosis.
+        fail(client, 1)
+        return
+    }
+    let replyMs = relay.remaining(end) catch _ {
+        fail(client, 1)
+        return
+    }
+    reply(client, 0, replyMs) catch _ { return }
+    let _ = relay.exchange(client, peer, end)
+}
