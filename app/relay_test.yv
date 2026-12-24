@@ -1,0 +1,30 @@
+use std/tcp
+use relay
+
+fn timedOut(end: int) -> bool {
+    let _ = relay.remaining(end) catch e {
+        match e {
+            .Timeout => return true
+            _ => return false
+        }
+    }
+    return false
+}
+
+fn main() {
+    let now = tcp.nowMs()
+    assert(timedOut(now))
+    assert(timedOut(now - 1))
+    let end = now + 20000
+    let first = relay.remaining(end) catch _ {
+        assert(false)
+        return
+    }
+    let second = relay.remaining(end) catch _ {
+        assert(false)
+        return
+    }
+    assert(first > 0 && first <= 20000)
+    assert(second > 0 && second <= first)
+    println("relay: 4 absolute-deadline checks passed")
+}

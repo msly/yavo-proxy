@@ -91,7 +91,7 @@ def no_dial(s):
         assert not sel.select(0.1), "a refused request reached the configured backend"
 
 @contextlib.contextmanager
-def proxy(exe, upstream, ms, protocol=None, flags=None):
+def proxy(exe, upstream, ms, protocol=None, flags=None, fd_limit=24):
     if flags is None:
         cmd = [exe, "--upstream-port", str(upstream), "--listen-port", "0", "--timeout-ms", str(ms)]
         if protocol is not None: cmd += ["--protocol", protocol]
@@ -103,7 +103,7 @@ def proxy(exe, upstream, ms, protocol=None, flags=None):
         import resource
         def small_fd_limit():
             _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-            resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 24) if hard != resource.RLIM_INFINITY else 24, hard))
+            resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, fd_limit) if hard != resource.RLIM_INFINITY else fd_limit, hard))
         kw["preexec_fn"] = small_fd_limit
     with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, **kw) as p:
