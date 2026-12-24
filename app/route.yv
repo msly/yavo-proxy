@@ -1,0 +1,30 @@
+// The allowed list belongs to the operator. Return the actual member of
+// that list, never an arbitrary port assembled directly into a dial target.
+pub fn selectPort(ports: []int, requested: int) -> int {
+    if requested < 1 || requested > 65535 { return 0 }
+    for port in ports { if port == requested { return port } }
+    return 0
+}
+
+// Canonical, nonnegative decimal spelling; all allowed numeric values in
+// this application fit in five digits. No signs, exponents or leading zero.
+pub fn decimal(text: str) -> int {
+    if text.len() == 0 || text.len() > 5 || (text.len() > 1 && text[0] == '0') { return -1 }
+    var n = 0
+    for i in 0..text.len() {
+        let c = text[i]
+        if c < '0' || c > '9' { return -1 }
+        n = n * 10 + int(c) - 48
+    }
+    return n
+}
+
+// Preserve HTTP's original exact literal authority, rejecting all aliases
+// (including leading zeroes, DNS names and other addresses in 127/8).
+pub fn authorityPort(authority: str) -> int {
+    let prefix = "127.0.0.1:"
+    if !authority.startsWith(prefix) { return 0 }
+    let n = decimal(authority[prefix.len()..authority.len()])
+    if n < 1 || n > 65535 { return 0 }
+    return n
+}

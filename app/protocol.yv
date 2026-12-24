@@ -1,4 +1,6 @@
-// Fixed-upstream, ASCII-only subset of HTTP/1.1 CONNECT request heads.
+use route
+
+// Allowlisted-upstream, ASCII-only subset of HTTP/1.1 CONNECT request heads.
 // The caller has split off any tunneled bytes after the CRLFCRLF terminator.
 fn tokenChar(c: byte) -> bool {
     if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' { return true }
@@ -20,50 +22,58 @@ fn headerIs(text: str, lower: str) -> bool {
 
 pub fn headLimit() -> int { return 4096 }
 
-// 200 means authorized to attempt the configured upstream, not connected.
-pub fn checkHead(head: str, allowed: str) -> int {
-    if head.len() > headLimit() { return 431 }
-    let first = head.find("\r\n") ?? return 400
+pub struct Decision {
+    code: int
+    port: int = 0
+}
+
+fn reject(code: int) -> Decision { return Decision{code: code} }
+
+// 200 means authorized to attempt the selected configured upstream.
+pub fn checkHead(head: str, allowed: []int) -> Decision {
+    if head.len() > headLimit() { return reject(431) }
+    let first = head.find("\r\n") ?? return reject(400)
     let line = head[0..first]
-    let split = line.find(" ") ?? return 400
+    let split = line.find(" ") ?? return reject(400)
     let method = line[0..split]
-    if method.len() == 0 { return 400 }
-    for i in 0..method.len() { if !tokenChar(method[i]) { return 400 } }
+    if method.len() == 0 { return reject(400) }
+    for i in 0..method.len() { if !tokenChar(method[i]) { return reject(400) } }
     let rest = line[split + 1..line.len()]
-    let space = rest.find(" ") ?? return 400
+    let space = rest.find(" ") ?? return reject(400)
     let target = rest[0..space]
-    if target.len() == 0 || rest[space + 1..rest.len()] != "HTTP/1.1" { return 400 }
-    for i in 0..target.len() { if target[i] < 33 || target[i] > 126 { return 400 } }
-    if method != "CONNECT" { return 405 }
+    if target.len() == 0 || rest[space + 1..rest.len()] != "HTTP/1.1" { return reject(400) }
+    for i in 0..target.len() { if target[i] < 33 || target[i] > 126 { return reject(400) } }
+    if method != "CONNECT" { return reject(405) }
     var sawHost = false
     var hostMatches = false
     var at = first + 2
     while at < head.len() {
         let block = head[at..head.len()]
-        let end = block.find("\r\n") ?? return 400
+        let end = block.find("\r\n") ?? return reject(400)
         if end == 0 {
-            if at + 2 != head.len() || !sawHost { return 400 }
-            if !hostMatches || target != allowed { return 403 }
-            return 200
+            if at + 2 != head.len() || !sawHost { return reject(400) }
+            let port = route.selectPort(allowed, route.authorityPort(target))
+            if !hostMatches || port == 0 { return reject(403) }
+            return Decision{code: 200, port: port}
         }
         let field = block[0..end]
-        let colon = field.find(":") ?? return 400
-        if colon == 0 { return 400 }
+        let colon = field.find(":") ?? return reject(400)
+        if colon == 0 { return reject(400) }
         let name = field[0..colon]
-        for i in 0..name.len() { if !tokenChar(name[i]) { return 400 } }
+        for i in 0..name.len() { if !tokenChar(name[i]) { return reject(400) } }
         let value = field[colon + 1..field.len()]
         for i in 0..value.len() {
             let b = value[i]
-            if (b < 32 && b != 9) || b > 126 { return 400 }
+            if (b < 32 && b != 9) || b > 126 { return reject(400) }
         }
         if headerIs(name, "host") {
-            if sawHost { return 400 }
+            if sawHost { return reject(400) }
             sawHost = true
-            hostMatches = value.trim() == allowed
+            hostMatches = value.trim() == target
         }
         // This CONNECT interface has no framed request body.
-        if headerIs(name, "content-length") || headerIs(name, "transfer-encoding") { return 400 }
+        if headerIs(name, "content-length") || headerIs(name, "transfer-encoding") { return reject(400) }
         at += end + 2
     }
-    return 400
+    return reject(400)
 }

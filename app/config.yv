@@ -1,0 +1,109 @@
+use std/{input, json}
+use route
+
+pub struct Config {
+    targetPorts: Vec[int]
+    listenPort: int
+    timeoutMs: int
+    socks: bool
+}
+
+pub struct ConfigError {
+    code: String
+    offset: int
+}
+
+fn issue(code: str, offset: int) -> ConfigError {
+    return ConfigError{code: code.toString(), offset: offset}
+}
+
+fn byteLimit() -> int { return 8192 }
+fn targetLimit() -> int { return 16 }
+
+fn stringAt(text: str, span: JsonSpan) -> String ! ConfigError {
+    if text[span.start] != '"' { return err(issue("expected-string", span.start)) }
+    return json.decodeString(text[span.start..span.end]) catch e {
+        return err(issue(e.code, span.start + e.offset))
+    }
+}
+
+fn space(b: byte) -> bool { return b == 32 || b == 9 || b == 10 || b == 13 }
+
+fn numberAt(text: str, start: int, end: int, lo: int, hi: int) -> int ! ConfigError {
+    var a = start
+    var b = end
+    while a < b && space(text[a]) { a += 1 }
+    while b > a && space(text[b - 1]) { b -= 1 }
+    let n = route.decimal(text[a..b])
+    if n < lo || n > hi { return err(issue("integer-range", a)) }
+    return n
+}
+
+fn addPort(text: str, a: int, b: int, listen: int, ports: inout Vec[int]) -> () ! ConfigError {
+    if ports.len() == targetLimit() { return err(issue("too-many-targets", a)) }
+    let n = try numberAt(text, a, b, 1, 65535)
+    if n == listen { return err(issue("listener-target-conflict", a)) }
+    if route.selectPort(ports, n) != 0 { return err(issue("duplicate-target", a)) }
+    ports.push(n)
+}
+
+// Syntax, recursion, string escapes and separators were already validated
+// by std/json. This fixed-shape selector accepts only integer array members;
+// a nested value/string cannot pass numberAt even if it contains commas.
+fn targetPorts(text: str, span: JsonSpan, listen: int) -> Vec[int] ! ConfigError {
+    if text[span.start] != '[' { return err(issue("expected-target-array", span.start)) }
+    let end = span.end - 1
+    var start = span.start + 1
+    while start < end && space(text[start]) { start += 1 }
+    if start == end { return err(issue("no-targets", span.start)) }
+    var ports: Vec[int] = []
+    for i in start..end {
+        if text[i] == ',' {
+            try addPort(text, start, i, listen, &ports)
+            start = i + 1
+        }
+    }
+    try addPort(text, start, end, listen, &ports)
+    return ports
+}
+
+// All six fields are required. There is no implicit configuration discovery,
+// schema fallback, host lookup, or merging with the legacy CLI.
+pub fn parse(text: str) -> Config ! ConfigError {
+    if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
+    let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString()]
+    let slots = json.selectObjectStrict(text, keys, 2) catch e { return err(issue(e.code, e.offset)) }
+    for slot in slots {
+        if slot.start < 0 { return err(issue("missing-key", 0)) }
+    }
+    let v = slots[0]
+    if text[v.start..v.end] != "1" { return err(issue("version", v.start)) }
+    let protocol = try stringAt(text, slots[1])
+    if protocol != "http" && protocol != "socks5" { return err(issue("protocol", slots[1].start)) }
+    let listen = try numberAt(text, slots[2].start, slots[2].end, 0, 65535)
+    let ms = try numberAt(text, slots[3].start, slots[3].end, 50, 60000)
+    let ip = try stringAt(text, slots[4])
+    if ip != "127.0.0.1" { return err(issue("target-ip", slots[4].start)) }
+    let ports = try targetPorts(text, slots[5], listen)
+    return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5"}
+}
+
+// Exactly one explicitly selected regular input. Read at most 8192+1 bytes
+// including the overflow witness. Close before parsing/binding; early return
+// drops the input. No second open or unchecked read of the path.
+pub fn load(path: str) -> Config ! ConfigError {
+    var file = input.open(path) catch e { return err(issue("config-open", e.offset)) }
+    var bytes: Vec[byte] = []
+    loop {
+        let part = input.readBytes(&file, byteLimit() + 1 - bytes.len()) catch e {
+            return err(issue("config-read", e.offset))
+        }
+        if part.len() == 0 { break }
+        if bytes.len() + part.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
+        for b in part { bytes.push(b) }
+    }
+    input.close(&file) catch e { return err(issue("config-close", e.offset)) }
+    let text = String.fromUtf8(bytes) catch e { return err(issue("utf8", e.offset)) }
+    return parse(text)
+}

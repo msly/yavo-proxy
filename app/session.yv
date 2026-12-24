@@ -2,6 +2,7 @@ use std/{net, netserve, tcp}
 use protocol
 use relay
 use socks5
+use config
 
 fn textReply(client: Stream, text: str, ms: int) -> () ! tcp.Error {
     var bytes: Vec[byte] = []
@@ -25,15 +26,15 @@ fn reject(client: Stream, code: int) {
     let _ = textReply(client, response, 100)
 }
 
-fn connectTunnel(client: Stream, port: int, authority: str, head: sink Vec[byte],
+fn connectTunnel(client: Stream, allowed: []int, head: sink Vec[byte],
     early: []byte, end: int) {
     let request = String.fromUtf8(head) catch _ {
         reject(client, 400)
         return
     }
-    let status = protocol.checkHead(request, authority)
-    if status != 200 {
-        reject(client, status)
+    let decision = protocol.checkHead(request, allowed)
+    if decision.code != 200 {
+        reject(client, decision.code)
         return
     }
 
@@ -42,7 +43,7 @@ fn connectTunnel(client: Stream, port: int, authority: str, head: sink Vec[byte]
         reject(client, 504)
         return
     }
-    let peer = net.connect(Endpoint{ip: "127.0.0.1".toString(), port: port}, left) catch e {
+    let peer = net.connect(Endpoint{ip: "127.0.0.1".toString(), port: decision.port}, left) catch e {
         match e { .Timeout => reject(client, 504), _ => reject(client, 502) }
         return
     }
@@ -58,7 +59,7 @@ fn connectTunnel(client: Stream, port: int, authority: str, head: sink Vec[byte]
     let _ = relay.exchange(client, peer, end)
 }
 
-fn serveOne(client: Stream, port: int, authority: str, end: int) {
+fn serveOne(client: Stream, allowed: []int, end: int) {
     var head: Vec[byte] = []
     var part: Vec[byte] = []
     part.reserve(512)
@@ -80,7 +81,7 @@ fn serveOne(client: Stream, port: int, authority: str, end: int) {
             let k = head.len()
             if k >= 4 && head[k - 4] == 13 && head[k - 3] == 10 &&
                 head[k - 2] == 13 && head[k - 1] == 10 {
-                connectTunnel(client, port, authority, take(&head), part[i + 1..n], end)
+                connectTunnel(client, allowed, take(&head), part[i + 1..n], end)
                 return
             }
             if k >= protocol.headLimit() {
@@ -92,16 +93,13 @@ fn serveOne(client: Stream, port: int, authority: str, end: int) {
 }
 
 pub struct Handler: StreamHandler {
-    port: int
-    authority: String
-    timeoutMs: int
-    socks: bool
+    settings: Config
     fn handle(self, stream: Stream) -> ServeAction {
-        let end = tcp.nowMs() + self.timeoutMs
-        if self.socks {
-            socks5.serveOne(stream, self.port, end)
+        let end = tcp.nowMs() + self.settings.timeoutMs
+        if self.settings.socks {
+            socks5.serveOne(stream, self.settings.targetPorts, end)
         } else {
-            serveOne(stream, self.port, self.authority, end)
+            serveOne(stream, self.settings.targetPorts, end)
         }
         return .Continue
     }

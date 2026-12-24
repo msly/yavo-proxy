@@ -1,5 +1,6 @@
 use std/{net, tcp}
 use relay
+use route
 
 // Only method 0, no authentication. The caller limits the listener to IPv4
 // loopback and compares every request against an operator-selected endpoint.
@@ -10,23 +11,31 @@ pub fn selectMethod(methods: []byte) -> byte {
 }
 
 // The address field includes its port, and, for ATYP 3, its length octet.
-// Code 0 authorizes dialing the preconfigured endpoint, not the supplied bytes.
-pub fn requestCode(head: []byte, address: []byte, port: int) -> byte {
-    if head.len() != 4 || head[0] != 5 || head[2] != 0 { return 1 }
+pub struct Decision {
+    code: byte
+    port: int = 0
+}
+
+fn rejection(code: byte) -> Decision { return Decision{code: code} }
+
+// Code 0 authorizes dialing one configured endpoint, not arbitrary bytes.
+pub fn requestCode(head: []byte, address: []byte, allowed: []int) -> Decision {
+    if head.len() != 4 || head[0] != 5 || head[2] != 0 { return rejection(1) }
     let atyp = head[3]
     if atyp == 1 {
-        if address.len() != 6 { return 1 }
+        if address.len() != 6 { return rejection(1) }
     } else if atyp == 4 {
-        if address.len() != 18 { return 1 }
+        if address.len() != 18 { return rejection(1) }
     } else if atyp == 3 {
-        if address.len() < 1 || address[0] == 0 || address.len() != int(address[0]) + 3 { return 1 }
-    } else { return 8 }
-    if head[1] != 1 { return 7 }
-    if atyp != 1 { return 8 }
+        if address.len() < 1 || address[0] == 0 || address.len() != int(address[0]) + 3 { return rejection(1) }
+    } else { return rejection(8) }
+    if head[1] != 1 { return rejection(7) }
+    if atyp != 1 { return rejection(8) }
     let requested = int(address[4]) * 256 + int(address[5])
+    let port = route.selectPort(allowed, requested)
     if address[0] != 127 || address[1] != 0 || address[2] != 0 || address[3] != 1 ||
-        requested == 0 || requested != port { return 2 }
-    return 0
+        port == 0 { return rejection(2) }
+    return Decision{code: 0, port: port}
 }
 
 // Never read ahead of a protocol field. Coalesced tunnel data remains in TCP
@@ -69,7 +78,7 @@ fn reply(client: Stream, code: byte, ms: int) -> () ! tcp.Error {
 
 fn fail(client: Stream, code: byte) { let _ = reply(client, code, 100) }
 
-pub fn serveOne(client: Stream, port: int, end: int) {
+pub fn serveOne(client: Stream, allowed: []int, end: int) {
     let greeting = readExact(client, 2, end) catch _ { return }
     if greeting[0] != 5 { return }
     let methods = readExact(client, int(greeting[1]), end) catch _ { return }
@@ -91,9 +100,9 @@ pub fn serveOne(client: Stream, port: int, end: int) {
         fail(client, 1)
         return
     }
-    let code = requestCode(head, address, port)
-    if code != 0 {
-        fail(client, code)
+    let decision = requestCode(head, address, allowed)
+    if decision.code != 0 {
+        fail(client, decision.code)
         return
     }
 
@@ -102,7 +111,7 @@ pub fn serveOne(client: Stream, port: int, end: int) {
         fail(client, 1)
         return
     }
-    let peer = net.connect(Endpoint{ip: "127.0.0.1".toString(), port: port}, left) catch _ {
+    let peer = net.connect(Endpoint{ip: "127.0.0.1".toString(), port: decision.port}, left) catch _ {
         // tcp.Error does not classify all platform-specific connection errors.
         // Report general SOCKS failure, not an unproven specific OS diagnosis.
         fail(client, 1)

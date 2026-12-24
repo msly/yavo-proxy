@@ -91,9 +91,13 @@ def no_dial(s):
         assert not sel.select(0.1), "a refused request reached the configured backend"
 
 @contextlib.contextmanager
-def proxy(exe, upstream, ms, protocol=None):
-    cmd = [exe, "--upstream-port", str(upstream), "--listen-port", "0", "--timeout-ms", str(ms)]
-    if protocol is not None: cmd += ["--protocol", protocol]
+def proxy(exe, upstream, ms, protocol=None, flags=None):
+    if flags is None:
+        cmd = [exe, "--upstream-port", str(upstream), "--listen-port", "0", "--timeout-ms", str(ms)]
+        if protocol is not None: cmd += ["--protocol", protocol]
+    else:
+        assert protocol is None
+        cmd = [exe, *flags]
     kw = {}
     if sys.platform.startswith("linux"):
         import resource
@@ -108,7 +112,10 @@ def proxy(exe, upstream, ms, protocol=None):
                 sel.register(p.stdout, selectors.EVENT_READ)
                 assert sel.select(TIMEOUT), "no listener announced"
             line = p.stdout.readline().decode().strip()
-            assert line.startswith("listen=127.0.0.1:"), line
+            if not line.startswith("listen=127.0.0.1:"):
+                if not line and p.poll() is not None:
+                    raise AssertionError((p.returncode, p.stderr.read()))
+                raise AssertionError(line)
             port = int(line.split(":")[1])
             assert port != upstream and 0 < port <= 65535
             yield port, p

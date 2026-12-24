@@ -1,10 +1,20 @@
 use std/{args, io, net, netserve, os}
 use session
+use config
+use route
 
 fn run() -> int {
     let argv = os.args()
-    let usage = "usage: yavo-proxy --upstream-port N [--listen-port N] [--timeout-ms N] [--protocol http|socks5]\n"
+    let usage = "usage: yavo-proxy --upstream-port N [--listen-port N] [--timeout-ms N] [--protocol http|socks5]\n       yavo-proxy --config FILE\n"
     if args.isHelp(argv) { return args.writeHelp(usage) }
+    if argv.len() >= 2 && argv[1] == "--config" {
+        if argv.len() != 3 || argv[2].len() == 0 || argv[2].startsWith("-") { return args.badUsage(usage) }
+        let settings = config.load(argv[2]) catch e {
+            eprintln(format("config: ${e.code} at byte ${e.offset}"))
+            return 2
+        }
+        return serve(settings)
+    }
     var backend = -1
     var listen = -1
     var deadline = -1
@@ -30,7 +40,12 @@ fn run() -> int {
     if backend < 1 { return args.badUsage(usage) }
     if listen < 0 { listen = 0 }
     if deadline < 0 { deadline = 30000 }
-    let listener = net.bind(Endpoint{ip: "127.0.0.1".toString(), port: listen}) catch _ {
+    let targets: Vec[int] = [backend]
+    return serve(Config{targetPorts: targets, listenPort: listen, timeoutMs: deadline, socks: mode == 1})
+}
+
+fn serve(settings: sink Config) -> int {
+    let listener = net.bind(Endpoint{ip: "127.0.0.1".toString(), port: settings.listenPort}) catch _ {
         eprintln("listen failed")
         return 1
     }
@@ -38,7 +53,7 @@ fn run() -> int {
         eprintln("listener port unavailable")
         return 1
     }
-    if bound == backend {
+    if route.selectPort(settings.targetPorts, bound) != 0 {
         eprintln("upstream must not be the listener")
         return 2
     }
@@ -46,7 +61,7 @@ fn run() -> int {
         eprintln("server setup failed")
         return 1
     }
-    let handler = Handler{port: backend, authority: format("127.0.0.1:${backend}"), timeoutMs: deadline, socks: mode == 1}
+    let handler = Handler{settings: settings}
     io.writeAll(format("listen=127.0.0.1:${bound}\n")) catch _ { return 1 }
     netserve.serve(server, listener, handler, 100) catch _ {
         eprintln("serve failed")

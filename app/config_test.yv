@@ -1,0 +1,60 @@
+use config
+use protocol
+use route
+use socks5
+
+fn fixture(mode: str, listen: str, ms: str, ip: str, ports: str) -> String {
+    return format("{\"version\":1,\"protocol\":\"${mode}\",\"listenPort\":${listen},\"timeoutMs\":${ms},\"targetIp\":\"${ip}\",\"targetPorts\":${ports}}")
+}
+
+fn rejected(text: str, cause: str) -> bool {
+    let _ = config.parse(text) catch e { return e.code == cause && e.offset >= 0 }
+    return false
+}
+
+fn main() {
+    let doc = fixture("socks5", "0", "60000", "127.0.0.1", "[6281, 65535]")
+    let parsed = config.parse(doc) catch _ {
+        assert(false)
+        return
+    }
+    assert(parsed.socks && parsed.listenPort == 0 && parsed.timeoutMs == 60000)
+    assert(parsed.targetPorts.len() == 2 && parsed.targetPorts[0] == 6281 && parsed.targetPorts[1] == 65535)
+    assert(route.selectPort(parsed.targetPorts, 6281) == 6281)
+    assert(route.selectPort(parsed.targetPorts, 65535) == 65535)
+    assert(route.selectPort(parsed.targetPorts, 6282) == 0)
+    assert(route.authorityPort("127.0.0.1:6281") == 6281)
+    assert(route.authorityPort("127.0.0.1:06281") == 0)
+    assert(route.authorityPort("127.0.0.1:65536") == 0)
+    assert(route.authorityPort("127.0.0.2:6281") == 0)
+    assert(route.authorityPort("localhost:6281") == 0)
+    let one = protocol.checkHead("CONNECT 127.0.0.1:6281 HTTP/1.1\r\nHost: 127.0.0.1:6281\r\n\r\n", parsed.targetPorts)
+    let two = protocol.checkHead("CONNECT 127.0.0.1:65535 HTTP/1.1\r\nHost: 127.0.0.1:65535\r\n\r\n", parsed.targetPorts)
+    let mismatch = protocol.checkHead("CONNECT 127.0.0.1:6281 HTTP/1.1\r\nHost: 127.0.0.1:65535\r\n\r\n", parsed.targetPorts)
+    assert(one.code == 200 && one.port == 6281)
+    assert(two.code == 200 && two.port == 65535)
+    assert(mismatch.code == 403 && mismatch.port == 0)
+    let h: Vec[byte] = [5, 1, 0, 1]
+    let addr: Vec[byte] = [127, 0, 0, 1, 255, 255]
+    let deny: Vec[byte] = [127, 0, 0, 1, 24, 138]
+    let yesRoute = socks5.requestCode(h, addr, parsed.targetPorts)
+    let noRoute = socks5.requestCode(h, deny, parsed.targetPorts)
+    assert(yesRoute.code == 0 && yesRoute.port == 65535)
+    assert(noRoute.code == 2 && noRoute.port == 0)
+    assert(rejected(fixture("socks5", "0", "50", "127.0.0.2", "[1]"), "target-ip"))
+    assert(rejected(fixture("auto", "0", "50", "127.0.0.1", "[1]"), "protocol"))
+    assert(rejected(fixture("http", "1", "50", "127.0.0.1", "[1]"), "listener-target-conflict"))
+    assert(rejected(fixture("http", "0", "50", "127.0.0.1", "[]"), "no-targets"))
+    assert(rejected(fixture("http", "0", "50", "127.0.0.1", "[1,1]"), "duplicate-target"))
+    assert(rejected(fixture("http", "0", "50", "127.0.0.1", "[0]"), "integer-range"))
+    assert(rejected(fixture("http", "0", "50", "127.0.0.1", "[1e1]"), "integer-range"))
+    assert(rejected(fixture("http", "0", "50", "127.0.0.1", "[\"1,2\"]"), "integer-range"))
+    assert(rejected(fixture("http", "0", "49", "127.0.0.1", "[1]"), "integer-range"))
+    assert(rejected(fixture("http", "65536", "50", "127.0.0.1", "[1]"), "integer-range"))
+    assert(rejected(fixture("http", "0", "50", "127.0.0.1", "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17]"), "too-many-targets"))
+    assert(rejected("{\"version\":1,\"version\":1}", "duplicate-key"))
+    assert(rejected("{\"version\":1,\"\\u0076ersion\":1}", "duplicate-key"))
+    assert(rejected("{\"extra\":0}", "unknown-key"))
+    assert(rejected("{\"version\":1}", "missing-key"))
+    println("config: 30 selection and validation checks passed")
+}
