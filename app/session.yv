@@ -1,0 +1,101 @@
+use std/{net, netserve, tcp}
+use protocol
+use relay
+
+fn textReply(client: Stream, text: str, ms: int) -> () ! tcp.Error {
+    var bytes: Vec[byte] = []
+    bytes.reserve(text.len())
+    for i in 0..text.len() { bytes.push(text[i]) }
+    return net.write(client, bytes, ms)
+}
+
+fn reject(client: Stream, code: int) {
+    var reason = "400 Bad Request"
+    if code == 403 { reason = "403 Forbidden" }
+    if code == 405 { reason = "405 Method Not Allowed" }
+    if code == 408 { reason = "408 Request Timeout" }
+    if code == 431 { reason = "431 Request Header Fields Too Large" }
+    if code == 502 { reason = "502 Bad Gateway" }
+    if code == 504 { reason = "504 Gateway Timeout" }
+    var response = format("HTTP/1.1 ${reason}\r\n")
+    if code == 405 { response.push("Allow: CONNECT\r\n") }
+    response.push("Connection: close\r\nContent-Length: 0\r\n\r\n")
+    // A best-effort bounded diagnostic only; never send HTTP after a 200.
+    let _ = textReply(client, response, 100)
+}
+
+fn connectTunnel(client: Stream, port: int, authority: str, head: sink Vec[byte],
+    early: []byte, end: int) {
+    let request = String.fromUtf8(head) catch _ {
+        reject(client, 400)
+        return
+    }
+    let status = protocol.checkHead(request, authority)
+    if status != 200 {
+        reject(client, status)
+        return
+    }
+
+    // Never build a dial target from untrusted HTTP bytes.
+    let left = relay.remaining(end) catch _ {
+        reject(client, 504)
+        return
+    }
+    let peer = net.connect(Endpoint{ip: "127.0.0.1".toString(), port: port}, left) catch e {
+        match e { .Timeout => reject(client, 504), _ => reject(client, 502) }
+        return
+    }
+    let replyMs = relay.remaining(end) catch _ {
+        reject(client, 504)
+        return
+    }
+    textReply(client, "HTTP/1.1 200 Connection Established\r\n\r\n", replyMs) catch _ { return }
+    if early.len() > 0 {
+        let writeMs = relay.remaining(end) catch _ { return }
+        net.write(peer, early, writeMs) catch _ { return }
+    }
+    let _ = relay.exchange(client, peer, end)
+}
+
+fn serveOne(client: Stream, port: int, authority: str, end: int) {
+    var head: Vec[byte] = []
+    var part: Vec[byte] = []
+    part.reserve(512)
+    while head.len() < protocol.headLimit() {
+        let ms = relay.remaining(end) catch _ {
+            reject(client, 408)
+            return
+        }
+        let n = net.readInto(client, &part, 512, ms) catch e {
+            match e { .Timeout => reject(client, 408), _ => {} }
+            return
+        }
+        if n == 0 {
+            reject(client, 400)
+            return
+        }
+        for i in 0..n {
+            head.push(part[i])
+            let k = head.len()
+            if k >= 4 && head[k - 4] == 13 && head[k - 3] == 10 &&
+                head[k - 2] == 13 && head[k - 1] == 10 {
+                connectTunnel(client, port, authority, take(&head), part[i + 1..n], end)
+                return
+            }
+            if k >= protocol.headLimit() {
+                reject(client, 431)
+                return
+            }
+        }
+    }
+}
+
+pub struct Handler: StreamHandler {
+    port: int
+    authority: String
+    timeoutMs: int
+    fn handle(self, stream: Stream) -> ServeAction {
+        serveOne(stream, self.port, self.authority, tcp.nowMs() + self.timeoutMs)
+        return .Continue
+    }
+}

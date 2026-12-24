@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "appRoot": "app",
+  "entries": [{"name": "proxy", "path": "main.yv"}],
+  "tests": [{"path": "protocol_test.yv"}],
+  "deps": []
+}

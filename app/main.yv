@@ -1,0 +1,52 @@
+use std/{args, io, net, netserve, os}
+use session
+
+fn run() -> int {
+    let argv = os.args()
+    let usage = "usage: yavo-proxy --upstream-port N [--listen-port N] [--timeout-ms N]\n"
+    if args.isHelp(argv) { return args.writeHelp(usage) }
+    var backend = -1
+    var listen = -1
+    var deadline = -1
+    var i = 1
+    while i < argv.len() {
+        if argv[i] == "--upstream-port" {
+            if !args.takeInt(argv, &i, &backend, 1, 65535) { return args.badUsage(usage) }
+        } else if argv[i] == "--listen-port" {
+            if !args.takeInt(argv, &i, &listen, 0, 65535) { return args.badUsage(usage) }
+        } else if argv[i] == "--timeout-ms" {
+            if !args.takeInt(argv, &i, &deadline, 50, 60000) { return args.badUsage(usage) }
+        } else { return args.badUsage(usage) }
+    }
+    if backend < 1 { return args.badUsage(usage) }
+    if listen < 0 { listen = 0 }
+    if deadline < 0 { deadline = 30000 }
+    let listener = net.bind(Endpoint{ip: "127.0.0.1".toString(), port: listen}) catch _ {
+        eprintln("listen failed")
+        return 1
+    }
+    let bound = net.port(listener) catch _ {
+        eprintln("listener port unavailable")
+        return 1
+    }
+    if bound == backend {
+        eprintln("upstream must not be the listener")
+        return 2
+    }
+    let server = netserve.create(2, 4) catch _ {
+        eprintln("server setup failed")
+        return 1
+    }
+    let handler = Handler{port: backend, authority: format("127.0.0.1:${backend}"), timeoutMs: deadline}
+    io.writeAll(format("listen=127.0.0.1:${bound}\n")) catch _ { return 1 }
+    netserve.serve(server, listener, handler, 100) catch _ {
+        eprintln("serve failed")
+        return 1
+    }
+    return 0
+}
+
+fn main() {
+    let rc = run()
+    if rc != 0 { os.exit(rc) }
+}
