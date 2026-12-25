@@ -44,8 +44,7 @@ jobs:
           export YAVO_HOME="$RUNNER_TEMP/proxy-yavo-home"
           export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/proxy-zig-global"
           export ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/proxy-zig-local"
-          printf 'YAVO_HOME=%s\nZIG_GLOBAL_CACHE_DIR=%s\nZIG_LOCAL_CACHE_DIR=%s\n' \\
-            "$YAVO_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" >> "$GITHUB_ENV"
+          printf 'YAVO_HOME=%s\nZIG_GLOBAL_CACHE_DIR=%s\nZIG_LOCAL_CACHE_DIR=%s\n' "$YAVO_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/proxy-evidence" "$YAVO_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
           git rev-parse HEAD | tee "$RUNNER_TEMP/proxy-evidence/compiler-source.txt"
           python3 -B tools/seed/seed.py check 2>&1 | tee "$RUNNER_TEMP/proxy-evidence/seed-check.txt"
