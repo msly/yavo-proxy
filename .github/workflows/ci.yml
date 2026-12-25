@@ -11,9 +11,6 @@ permissions:
 
 env:
   YAVO_PIN: '332f6e0803b8c661f7970fb2fd0311b48e9740b0'
-  YAVO_HOME: ${{ runner.temp }}/proxy-yavo-home
-  ZIG_GLOBAL_CACHE_DIR: ${{ runner.temp }}/proxy-zig-global
-  ZIG_LOCAL_CACHE_DIR: ${{ runner.temp }}/proxy-zig-local
   YAVO_CACHE_DIR: ''
   PYTHONUTF8: '1'
   PYTHONDONTWRITEBYTECODE: '1'
@@ -44,6 +41,11 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = x86_64
           test "$(git rev-parse HEAD)" = "$YAVO_PIN"
+          export YAVO_HOME="$RUNNER_TEMP/proxy-yavo-home"
+          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/proxy-zig-global"
+          export ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/proxy-zig-local"
+          printf 'YAVO_HOME=%s\nZIG_GLOBAL_CACHE_DIR=%s\nZIG_LOCAL_CACHE_DIR=%s\n' \\
+            "$YAVO_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/proxy-evidence" "$YAVO_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
           git rev-parse HEAD | tee "$RUNNER_TEMP/proxy-evidence/compiler-source.txt"
           python3 -B tools/seed/seed.py check 2>&1 | tee "$RUNNER_TEMP/proxy-evidence/seed-check.txt"
