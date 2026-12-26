@@ -2,20 +2,20 @@ name: TLS upstream candidate (opt-in Linux)
 
 on:
   push:
-    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging]
+    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
-  YAVO_NATIVE_PIN: '159c6d1683340ed3db8d02ff0abf102d32f900a7'
+  YAVO_NATIVE_PIN: 'b7e01db6b9073e357d2748c4cd9adc7e1e8b2912'
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONUTF8: '1'
 
 jobs:
   tls-linux:
-    name: Explicit NET12 / trusted runner OpenSSL 3 / actual TLS
+    name: Explicit NET13R1 / trusted runner OpenSSL 3 / actual TLS
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     defaults:
@@ -28,7 +28,7 @@ jobs:
         with:
           path: proxy-src
           persist-credentials: false
-      - name: Check out exact public Yavo native candidate
+      - name: Check out exact public Yavo native and owned-service candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: msly/yavo
@@ -154,7 +154,23 @@ jobs:
           python3 -B tests/tls_mixed_loopback.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" | tee "$RUNNER_TEMP/tls-evidence/mixed-release.json"
           ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             python3 -B tests/tls_mixed_loopback.py "$RUNNER_TEMP/tls-san/proxy-tls-san" | tee "$RUNNER_TEMP/tls-evidence/mixed-san.json"
-      - name: Verify complete exact TLS product gate (27 Release and 27 sanitizer)
+      - name: Real Linux signal ownership, mask and partial failure witness
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/tls-evidence"
+          gcc -std=c17 -Wall -Wextra -Werror -O2 native/shutdown.c tests/shutdown_native.c -pthread -o "$RUNNER_TEMP/shutdown-native"
+          "$RUNNER_TEMP/shutdown-native" | tee "$E/native-shutdown.json"
+          gcc -std=c17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie \
+            native/shutdown.c tests/shutdown_native.c -pthread -o "$RUNNER_TEMP/shutdown-native-san"
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            "$RUNNER_TEMP/shutdown-native-san" | tee "$E/native-shutdown-san.json"
+      - name: Explicit graceful signal and real accept error product gate
+        run: |
+          set -euo pipefail
+          python3 -B tests/tls_graceful_loopback.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" | tee "$RUNNER_TEMP/tls-evidence/graceful-release.json"
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            python3 -B tests/tls_graceful_loopback.py "$RUNNER_TEMP/tls-san/proxy-tls-san" | tee "$RUNNER_TEMP/tls-evidence/graceful-san.json"
+      - name: Verify complete exact TLS product gate (31 Release and 31 sanitizer; 32 native cycles each)
         run: |
           set -euo pipefail
           python3 -B tools/verify-tls-receipts.py --evidence "$RUNNER_TEMP/tls-evidence" \

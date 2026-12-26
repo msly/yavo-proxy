@@ -1,0 +1,30 @@
+use std/native
+
+// This owns the process mask on the controller thread. No worker receives
+// this Resource. The only operations are a bounded signal poll and finish.
+pub struct Controller {
+    private owner: native.Resource
+}
+
+pub fn open() -> Controller ! int {
+    var owner: ?native.Resource = none
+    let empty: Vec[byte] = []
+    native.openResource("yavo_native_proxy_shutdown", empty, &owner) catch _ { return err(1) }
+    let result = take(&owner) ?? return err(1)
+    return Controller{owner: result}
+}
+
+pub fn wait(controller: inout Controller, ms: byte) -> int ! int {
+    let command: Vec[byte] = [0, ms]
+    var output: Vec[byte] = []
+    let n = native.applyResource("yavo_native_proxy_shutdown", &controller.owner, command, &output, 1) catch _ { return err(1) }
+    if n != 1 || output.len() != 1 || output[0] > 2 { return err(1) }
+    return int(output[0])
+}
+
+pub fn finish(controller: inout Controller) -> () ! int {
+    let command: Vec[byte] = [1]
+    var output: Vec[byte] = []
+    let n = native.applyResource("yavo_native_proxy_shutdown", &controller.owner, command, &output, 0) catch _ { return err(1) }
+    if n != 0 || output.len() != 0 { return err(1) }
+}

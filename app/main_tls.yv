@@ -11,6 +11,8 @@ use multi_startup
 use protocol
 use outbound
 use tls/tls_transport
+use tls/shutdown
+use tls/controlled_startup
 
 struct SecureTunnel {
     tube: Tube
@@ -197,10 +199,10 @@ fn readTrust(host: str, path: str) -> Vec[byte] ! int {
     return encoded
 }
 
-fn runMixed(settings: sink Config) -> int {
+fn prepareTrust(settings: Config) -> Arc[TrustTable] ! int {
     if !settings.routing.namedUpstreams || !route.hasTls(settings.routing) {
         eprintln("mixed TLS requires explicit named TLS outbounds")
-        return 2
+        return err(2)
     }
     // Every configured TLS CA is validated before any listener exists;
     // the immutable table is positional, exactly the same as RoutePlan.
@@ -209,33 +211,87 @@ fn runMixed(settings: sink Config) -> int {
         let hop: &Upstream = &settings.routing.upstreams[i]
         var encoded: Vec[byte] = []
         if hop.tlsName.len() != 0 || hop.tlsCa.len() != 0 {
-            encoded = readTrust(hop.tlsName, hop.tlsCa) catch code { return code }
+            encoded = readTrust(hop.tlsName, hop.tlsCa) catch code { return err(code) }
             if !tls_transport.checkConfig(encoded) {
                 eprintln("TLS CA or identity invalid")
-                return 2
+                return err(2)
             }
         }
         entries.push(encoded)
     }
-    let trust = Arc(TrustTable{entries: entries})
+    return Arc(TrustTable{entries: entries})
+}
+
+fn runMixed(settings: sink Config) -> int {
+    let trust = prepareTrust(settings) catch code { return code }
     if settings.inbounds.len() == 0 {
         let ready = startup.prepare(settings) catch code { return code }
         return startup.serve(ready, MixedSingle{settings: settings, policy: MixedPolicy{trust: trust}})
     }
     let shared = Arc(settings)
     let state = Arc(Mutex(IngressState{}))
+    return multi_startup.serveWith[MixedInlet](shared, mixedHandlers(shared, state, trust), state)
+}
+
+fn mixedHandlers(shared: Arc[Config], state: Arc[Mutex[IngressState]], trust: Arc[TrustTable]) -> Vec[MixedInlet] {
     var handlers: Vec[MixedInlet] = []
     for i in 0..shared.inbounds.len() {
         handlers.push(MixedInlet{ctx: IngressContext{shared: shared.clone(), state: state.clone(), index: i},
                 policy: MixedPolicy{trust: trust.clone()}})
     }
-    return multi_startup.serveWith[MixedInlet](shared, handlers, state)
+    return handlers
+}
+
+// Normalize only the already validated single-entry contract for the
+// owned service. The one existing readiness spelling and 2/4 quota remain.
+fn addSingle(settings: inout Config) {
+    var mode = IngressMode.Http
+    if settings.socks { mode = .Socks }
+    var udpTargets: Vec[Target] = []
+    for target in settings.routing.udpTargets { udpTargets.push(target) }
+    settings.inbounds.push(Inbound{name: "single".toString(), mode: mode, listenPort: settings.listenPort,
+            listenV6: settings.listenV6, workers: 2, waiting: 4, httpForward: settings.httpForward,
+            udpAssociate: settings.udpAssociate, udpTargets: udpTargets})
+}
+
+fn runControlled(path: str, owner: inout Controller) -> int {
+    let loaded = config.load(path) catch e {
+        eprintln(format("config: ${e.code} at byte ${e.offset}"))
+        return 2
+    }
+    var settings = loaded
+    let trust = prepareTrust(settings) catch code { return code }
+    let single = settings.inbounds.len() == 0
+    if single { addSingle(&settings) }
+    let shared = Arc(settings)
+    let state = Arc(Mutex(IngressState{}))
+    let handlers = mixedHandlers(shared, state, trust)
+    return controlled_startup.serve[MixedInlet](shared, handlers, state, &owner, single)
+}
+
+fn controlled(path: str) -> int {
+    // Before reading config, trust, binding, or spawning any service thread.
+    var owner = shutdown.open() catch _ {
+        eprintln("shutdown signal ownership unavailable")
+        return 1
+    }
+    let result = runControlled(path, &owner)
+    shutdown.finish(&owner) catch _ {
+        eprintln("shutdown signal cleanup failed")
+        if result != 0 { return result }
+        return 1
+    }
+    return result
 }
 
 fn run() -> int {
     let argv = os.args()
-    let usage = "usage: yavo-proxy-tls --config FILE --tls-name DNS_NAME --tls-ca RELATIVE_CA_PEM\n       yavo-proxy-tls --config FILE\n"
+    let usage = "usage: yavo-proxy-tls --config FILE --tls-name DNS_NAME --tls-ca RELATIVE_CA_PEM\n       yavo-proxy-tls --config FILE [--graceful-stop]\n"
     if args.isHelp(argv) { return args.writeHelp(usage) }
+    if argv.len() == 4 && argv[1] == "--config" && argv[3] == "--graceful-stop" &&
+        argv[2].len() != 0 && !argv[2].startsWith("-") {
+        return controlled(argv[2])
+    }
     if argv.len() == 3 && argv[1] == "--config" && argv[2].len() != 0 && !argv[2].startsWith("-") {
         let settings = config.load(argv[2]) catch e {
             eprintln(format("config: ${e.code} at byte ${e.offset}"))

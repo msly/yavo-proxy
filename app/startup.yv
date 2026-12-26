@@ -22,7 +22,25 @@ pub fn preparePartsShared(settings: Arc[Config], listen6: bool, port: int, worke
     return prepareBound(settings.routing, settings.maxDispatchMs, listen6, port, workers, waiting)
 }
 
+pub struct OwnedParts {
+    server: ?Server
+    listener: ?Listener
+    address: String
+}
+
+pub fn prepareOwnedShared(settings: Arc[Config], listen6: bool, port: int, workers: int, waiting: int) -> OwnedParts ! int {
+    return prepareBoundOwned(settings.routing, settings.maxDispatchMs, listen6, port, workers, waiting)
+}
+
 fn prepareBound(routing: RoutePlan, dispatch: int, listen6: bool, port: int, workers: int, waiting: int) -> Startup ! int {
+    var parts = try prepareBoundOwned(routing, dispatch, listen6, port, workers, waiting)
+    let server = take(&parts.server) ?? return err(1)
+    let listener = take(&parts.listener) ?? return err(1)
+    let address = take(&parts.address)
+    return Startup{server: server, listener: listener, address: address}
+}
+
+fn prepareBoundOwned(routing: RoutePlan, dispatch: int, listen6: bool, port: int, workers: int, waiting: int) -> OwnedParts ! int {
     var listenIp = "127.0.0.1"
     if listen6 { listenIp = "::1" }
     let listener = net.bind(Endpoint{ip: listenIp.toString(), port: port}) catch _ {
@@ -45,7 +63,7 @@ fn prepareBound(routing: RoutePlan, dispatch: int, listen6: bool, port: int, wor
     }
     var address = format("127.0.0.1:${bound}")
     if listen6 { address = format("[::1]:${bound}") }
-    return Startup{server: server, listener: listener, address: address}
+    return OwnedParts{server: some(server), listener: some(listener), address: address}
 }
 
 pub fn prepare(settings: Config) -> Startup ! int {

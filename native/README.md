@@ -35,16 +35,31 @@ curl --noproxy '' --proxytunnel -x http://127.0.0.1:18084 http://127.0.0.1:18087
 curl --noproxy '' --socks5-hostname 127.0.0.1:18085 http://127.0.0.1:18088/
 ```
 
+## Linux 可选协作停机
+
+统一混合入口可显式选择：
+
+```sh
+./yavo-proxy-tls --config tls-mixed.json --graceful-stop
+# Ctrl+C，或向自己拥有并明确选定的该进程发 SIGTERM。
+```
+
+普通 `yavo-proxy` 与旧 `--tls-name/--tls-ca` 单上游命令不改变信号行为，也不接受这一额外参数。新选项只由统一 TLS-capable Linux 入口承担进程 SIGINT/SIGTERM 的所有权；要求进入时两个信号都是默认处置且未被继承屏蔽，标准 0/1/2 fd 打开。不安装、覆盖全局 signal handler，不开管理端口。信号资源在控制线程显式阻塞上述两个信号、创建 CLOEXEC 非阻塞 signalfd，之后才启动任何监听工作线程；所有线程继承 mask。信号只能在获取所有权以后被该机制处理，获取之前或恢复 mask 之后遵守原 OS 行为。
+
+收到 SIGINT/SIGTERM 或任一 service 的停止请求，控制线程按有限 poll 间隔观察共享状态，停止所有入口；使用 `netserve.serveOwned` 让 accept 退出后立即关闭拥有的 listener 并丢弃未派发队列，再等待已派发的 handler 按已有会话期限自然返回。已有活动 TCP/TLS 流可继续到正常 FIN/close_notify 或原期限。已进 kernel backlog 的链接可能收到 reset；退出 accept/关闭 listener 之前不能保证 SYN 拒绝，不承诺硬实时截止或强制中断活跃 I/O。停止请求标记不是已经 join 的证明。已有 accept 错误仍在 join 后按其真实错误返回 exit1，正常 SIGINT/SIGTERM 退出0，配置失败依旧2。重复信号在持有 mask 时有限排空，所有工作线程 join 之后显式释放 signalfd 和还原旧 mask；恢复后恰好到来的新信号按照原 OS 处置。没有无限等待的额外 stdin/管理线程，也没有改机器网络、信号配置或外部进程。
+
+该入口是独占 process-owner Linux 应用，不是任意进程或线程的通用信号注册 API，不从受控会话启动子进程。在 Linux 原生夹具中实际验证双入口 SIGINT/SIGTERM、重复信号、关闭 listener 后拒连、未派发/accept-held Drop、仍活跃 direct/TLS 双向及关闭通知、单入口原期限、真实8FD accept EMFILE 停兄弟且主错不覆盖、启用 mask 后早期信号不输出 readiness。另有独立32轮 C 宿主 mask、默认处置、继承、错误线程拒绝、CLOEXEC、partial EMFILE恢复的对照；CI 要求它的普通和 ASan/UBSan 两版。ASan/UBSan 不代表 LSan 或外部预编译依赖全部插桩。
+
 ## 实现和验收边界
 
 - 每个 worker 拥有独立 native.Resource、OpenSSL SSL 会话和 BIO pair；SSL 状态不跨线程、不暴露裸指针。预先验证单 CA，TLS 握手成功之前没有 SOCKS 请求。TLS 错误、错误证书或上游拒绝均 fail closed，无明文 fallback。
 - 两个 BIO 各 64 KiB，应用缓冲 8/16 KiB；限制证书列表大小。不是无限缓冲或硬实时系统。单 owner 顺序 pump，短 I/O、WANT、握手和空闲/绝对期限按真实操作推进；不冒称能中断 OpenSSL 内部计算。阻塞写可能等待当前会话剩余预算，未知部分写不得重试。TLS close_notify 和裸传输 EOF/RST 分开，验证了两版本 peer-first close 和 TLS 1.3 客户端 FIN 后剩余反向数据；未保证每种 TLS 1.2 双向半关闭及所有对端实现。
-- 初始本机自建 17 组真实测试，包括 TLS 1.2/1.3 × HTTP CONNECT/SOCKS5 和 IPv4/IPv6、220000/198000 双向字节、真实 BND、嵌套 HTTPS curl 正确/错误 CA、错误 SAN/CN、无明文回退、低 FD 恢复、两 worker、空闲/绝对期限及真实 backpressure。只使用 127.0.0.1 和 ::1。现行普通入口17项原生和原233组回归没有被TLS取代，新增1项普通拒绝TLS配置防降级。TLS 另增 P17 的受控 AAAA 两组真实 TLS 路径、P18 的合法普通 UDP v2 配置拒绝、P19 的合法普通具名多入口拒绝，以及 P21 的新普通出站一/两记录拒绝2组：截至P21合计23组。P22另增4组混合模式（独立CA/TLS1.2/1.3、双入口、四并发、错误隔离、直接HTTP/UDP和错误配置），合计27组，保留之前全部23组。ASan/UBSan 独立检查实际生成 C 和 shim；预编译外部库未插桩，不宣称 LSan。
+- 初始本机自建 17 组真实测试，包括 TLS 1.2/1.3 × HTTP CONNECT/SOCKS5 和 IPv4/IPv6、220000/198000 双向字节、真实 BND、嵌套 HTTPS curl 正确/错误 CA、错误 SAN/CN、无明文回退、低 FD 恢复、两 worker、空闲/绝对期限及真实 backpressure。只使用 127.0.0.1 和 ::1。现行普通入口17项原生和原233组回归没有被TLS取代，新增1项普通拒绝TLS配置防降级。TLS 另增 P17 的受控 AAAA 两组真实 TLS 路径、P18 的合法普通 UDP v2 配置拒绝、P19 的合法普通具名多入口拒绝，以及 P21 的新普通出站一/两记录拒绝2组：截至P21合计23组。P22另增4组混合模式（独立CA/TLS1.2/1.3、双入口、四并发、错误隔离、直接HTTP/UDP和错误配置），截至P22合计27组，保留之前全部23组。P23追加4组真实信号/失败会话，共31组；独立C信号宿主32轮/版单独计量。ASan/UBSan 独立检查实际生成 C 和 shim；预编译外部库未插桩，不宣称 LSan。
 - 未验：非回环实际传输、macOS/Windows/arm64、最低 glibc/发行版、通用代理协议、TUN、多用户和正式部署。软件未正式发布。
 
 ## 离线构建
 
-`native/tls-lock.json` 固定 Linux x86-64、Yavo NET12 源码/树、锁定 Zig 0.17.1、安装物 OpenSSL 3.5.10、zlib 1.3.1、zstd 1.5.7 的头/归档哈希与安装版权文档哈希；版本依据实际安装头和 pkg-config。没有引入生产 Python（以下脚本是构建、测试和打包工具）。从明确受信来源获得同一编译器和安装物，不从源码注入命令、任意 flags 或下载脚本。脚本在指定新的私有目录一次完成并记录实际输入与产物：
+`native/tls-lock.json` 固定 Linux x86-64、Yavo NET13R1 源码/树、锁定 Zig 0.17.1、安装物 OpenSSL 3.5.10、zlib 1.3.1、zstd 1.5.7 的头/归档哈希与安装版权文档哈希；版本依据实际安装头和 pkg-config。没有引入生产 Python（以下脚本是构建、测试和打包工具）。从明确受信来源获得同一编译器和安装物，不从源码注入命令、任意 flags 或下载脚本。脚本在指定新的私有目录一次完成并记录实际输入与产物：
 
 ```sh
 python3 -B tools/build-tls.py --compiler /trusted/path/yavo \
@@ -52,7 +67,7 @@ python3 -B tools/build-tls.py --compiler /trusted/path/yavo \
   --zig /trusted/path/toolchains/zig-x86_64-linux-0.17.1/zig \
   --archive-dir /trusted/path/lib --include /trusted/path/include \
   --arch-include /trusted/path/arch-include --work /private/new-build
-for suite in tls_upstream_loopback tls_dns6_loopback tls_udp_v2_reject tls_inbounds_reject tls_outbounds_reject tls_mixed_loopback; do
+for suite in tls_upstream_loopback tls_dns6_loopback tls_udp_v2_reject tls_inbounds_reject tls_outbounds_reject tls_mixed_loopback tls_graceful_loopback; do
   python3 -B "tests/$suite.py" /private/new-build/yavo-proxy-tls
 done
 ```
@@ -62,8 +77,8 @@ done
 绑定完整 Release/消毒原始回执、实际二进制哈希、安装物锁及确切提交。
 具体原始回执文件名和命令见独立 CI 工作流。
 
-目标 runner 与本机字节一致不是跨机器复现的必要条件，但不能伪造一致。默认固定 profile 仍拒绝不同安装物，shim 限 OpenSSL 3，运行时检查头与实际静态库精确版本相同。独立显式 `--trusted-installation --doc-dir /usr/share/doc --common-licenses /usr/share/common-licenses` 选项记录当前受信安装物的真实头、归档、版权文件哈希及版本，不自动回退到它。构建完成再次校验头和已复制归档；这不是对恶意并发修改的沙箱。锁仅代表已安装产物，不是官方源码 tarball 或完整工具链镜像。独立 opt-in workflow `.github/workflows/tls-candidate.yml` 只在明确 staging 分支推送或显式手动运行，使用固定 NET12 源码、项目锁定 Zig；核对 runner 预装的 Debian/Ubuntu 包和实际归档，无依赖下载/安装兜底。当前门要求TLS27组、消毒27组及同一 Release 包提取27组全部成功才上传候选包；先前23组回执不能通过现行打包门。普通入口独立执行自身17项原生及234组 Debug/Release。若没有相应开发依赖、版本不一致或结果失败，workflow 明确失败。此精确集成候选需真实 CI 通过才能宣称支持其目标安装物；后续可固定官方源码及其验证签名/完整性或经过审核的依赖镜像。
+目标 runner 与本机字节一致不是跨机器复现的必要条件，但不能伪造一致。默认固定 profile 仍拒绝不同安装物，shim 限 OpenSSL 3，运行时检查头与实际静态库精确版本相同。独立显式 `--trusted-installation --doc-dir /usr/share/doc --common-licenses /usr/share/common-licenses` 选项记录当前受信安装物的真实头、归档、版权文件哈希及版本，不自动回退到它。构建完成再次校验头和已复制归档；这不是对恶意并发修改的沙箱。锁仅代表已安装产物，不是官方源码 tarball 或完整工具链镜像。独立 opt-in workflow `.github/workflows/tls-candidate.yml` 只在明确 staging 分支推送或显式手动运行，使用固定 NET13R1 源码、项目锁定 Zig；核对 runner 预装的 Debian/Ubuntu 包和实际归档，无依赖下载/安装兜底。当前门要求TLS31组、消毒31组、独立C信号宿主32轮/版及同一 Release 包提取31组全部成功才上传候选包；先前27组回执不能通过现行打包门。普通入口独立执行自身17项原生及234组 Debug/Release。若没有相应开发依赖、版本不一致或结果失败，workflow 明确失败。此精确集成候选需真实 CI 通过才能宣称支持其目标安装物；后续可固定官方源码及其验证签名/完整性或经过审核的依赖镜像。
 
 ## 产物和许可
 
-`tools/package-tls-local.py` 仅包入同一真实通过的二进制（不重新构建）、实际 build 回执和完整27+27 TEST-RECEIPT 聚合（六个原始 suite 回执哈希和两产物身份）、SBOM（直接依赖与输入归档的范围记录，不是逐链接对象的法律结论）、原 Yavo Apache-2.0 LICENSE、外部库实际版权文件及其引用的共同许可文本、此指南和示例。输入库为静态归档，不打包其原始文件；动态系统 glibc/loader 另需。查看产物内 SHA256SUMS 与外部归档 SHA256，并按实际构建记录查看 GLIBC 符号版本，不将最高符号版本写成已实测最低系统要求。独立代理代码库尚无明确许可；此包仅供仓库所有者验证，不选择新许可或授权公共再分发。上游组件许可摘要不代表逐文件法律审查。
+`tools/package-tls-local.py` 仅包入同一真实通过的二进制（不重新构建）、实际 build 回执和完整31+31 TEST-RECEIPT 聚合（七个原始 suite 回执哈希、独立信号资源32轮/版回执哈希和两产物身份）、SBOM（直接依赖与输入归档的范围记录，不是逐链接对象的法律结论）、原 Yavo Apache-2.0 LICENSE、外部库实际版权文件及其引用的共同许可文本、此指南和示例。输入库为静态归档，不打包其原始文件；动态系统 glibc/loader 另需。查看产物内 SHA256SUMS 与外部归档 SHA256，并按实际构建记录查看 GLIBC 符号版本，不将最高符号版本写成已实测最低系统要求。独立代理代码库尚无明确许可；此包仅供仓库所有者验证，不选择新许可或授权公共再分发。上游组件许可摘要不代表逐文件法律审查。

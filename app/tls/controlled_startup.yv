@@ -1,0 +1,94 @@
+// Opt-in Linux control, using ordinary Yavo's consumed-listener service.
+// The signal resource stays on the caller thread; only Sync state, owned
+// listeners and borrowed immutable handlers enter the scoped acceptors.
+use std/{io, net, netserve, sync, tcp}
+use config
+use session
+use startup
+use multi_startup
+use tls/shutdown
+
+struct Control {
+    server: Server
+}
+
+fn stopAll(controls: &Vec[Arc[Control]]) {
+    for i in 0..(*controls).len() { netserve.stop((*controls)[i].server) }
+}
+
+fn requested(controls: &Vec[Arc[Control]]) -> bool {
+    for i in 0..(*controls).len() {
+        if netserve.stopping((*controls)[i].server) { return true }
+    }
+    return false
+}
+
+fn serveInlet[H: StreamHandler](control: sink Arc[Control], listener: sink Listener, handlers: &Vec[H],
+    state: sink Arc[Mutex[IngressState]], index: int) {
+    netserve.serveOwned[H](control.server, listener, (*handlers)[index], 100) catch e {
+        multi_startup.recordFailure(state, index, e)
+        return
+    }
+    multi_startup.markStopping(state)
+}
+
+pub fn serve[H: StreamHandler](settings: Arc[Config], handlers: Vec[H], state: Arc[Mutex[IngressState]],
+    owner: inout Controller, single: bool) -> int {
+    if handlers.len() != settings.inbounds.len() { return 2 }
+    var controls: Vec[Arc[Control]] = []
+    var listeners: Vec[Listener] = []
+    var lines = String{}
+    for i in 0..settings.inbounds.len() {
+        let inlet: &Inbound = &settings.inbounds[i]
+        var bound = startup.prepareOwnedShared(settings, inlet.listenV6, inlet.listenPort, inlet.workers, inlet.waiting) catch code { return code }
+        if single {
+            lines.push(format("listen=${bound.address}\n"))
+        } else {
+            lines.push(format("listen.${inlet.name}=${bound.address}\n"))
+        }
+        let server = take(&bound.server) ?? return 1
+        let listener = take(&bound.listener) ?? return 1
+        controls.push(Arc(Control{server: server}))
+        listeners.push(listener)
+    }
+    // No listener is announced or worker started on an early signal.
+    let early = shutdown.wait(&owner, 0) catch _ {
+        eprintln("shutdown signal poll failed")
+        return 1
+    }
+    if early != 0 { return 0 }
+    io.writeAll(lines) catch _ { return 1 }
+    var controlError = 0
+    scope {
+        for i in 0..handlers.len() {
+            let index = handlers.len() - 1 - i
+            if let listener = listeners.pop() {
+                spawn serveInlet(controls[index].clone(), listener, &handlers, state.clone(), index)
+            } else {
+                controlError = 2
+                break
+            }
+        }
+        // The NET13R1 request flag is set by the failed acceptor before
+        // it closes and joins its own workers. Do not wait for its final
+        // Result before stopping siblings; still report that Result later.
+        while controlError == 0 && !multi_startup.stopping(state) && !requested(&controls) {
+            let signal = shutdown.wait(&owner, 100) catch _ {
+                controlError = 1
+                break
+            }
+            if signal != 0 { break }
+        }
+        multi_startup.markStopping(state)
+        stopAll(&controls)
+        // acceptors close their own listener and discard pending before
+        // joining active handlers, using netserve.serveOwned.
+    }
+    let result = multi_startup.report(settings, state)
+    if result != 0 { return result }
+    if controlError != 0 {
+        if controlError == 1 { eprintln("shutdown signal poll failed") } else { eprintln("shutdown listener preparation failed") }
+        return 1
+    }
+    return 0
+}

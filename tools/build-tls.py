@@ -184,13 +184,18 @@ def main(a):
         inputs[p.relative_to(ROOT).as_posix()]=sha(dest)
     shutil.copyfile(ROOT/"native/tls_client.c",a.work/"tls_client.c")
     inputs["native/tls_client.c"]=sha(a.work/"tls_client.c")
+    shutil.copyfile(ROOT/"native/shutdown.c",a.work/"shutdown.c")
+    inputs["native/shutdown.c"]=sha(a.work/"shutdown.c")
     for name,p in archives.items():
         shutil.copyfile(p,a.work/name)
         require(sha(a.work/name)==lock["archives"][name],"archive changed during copy")
     run([a.zig,"cc","-std=c17","-O2","-c","tls_client.c","-o","tls.o","-isystem",a.include,
          "-isystem",a.arch_include],a.work,env,"shim",a.work)
+    run([a.zig,"cc","-std=c17","-O2","-c","shutdown.c","-o","shutdown.o"],
+        a.work,env,"shutdown-shim",a.work)
     args=[a.compiler,"native-build","app/main_tls.yv","-o","yavo-proxy-tls",
-          "--resource","yavo_native_proxy_tls","--object","tls.o"]
+          "--resource","yavo_native_proxy_tls","--resource","yavo_native_proxy_shutdown",
+          "--object","tls.o","--object","shutdown.o"]
     require(set(lock["archives"])==set(ARCHIVE_ORDER),"wrong archive inventory")
     for name in ARCHIVE_ORDER:
         args.extend(["--object",name])
@@ -208,7 +213,7 @@ def main(a):
         "application_tracked_dirty":bool(git(ROOT,"status","--porcelain")),
         "application_inputs":inputs,"lock_sha256":sha(LOCK_PATH),
         "input_dependency_lock_sha256":sha(snapshot),
-        "shim_sha256":sha(a.work/"tls.o"),"binary_sha256":sha(out),
+        "shim_sha256":sha(a.work/"tls.o"),"shutdown_shim_sha256":sha(a.work/"shutdown.o"),"binary_sha256":sha(out),
         "binary_bytes":out.stat().st_size,"binary_mode":oct(out.stat().st_mode&0o777),
         "dependency_lock":lock,
     }

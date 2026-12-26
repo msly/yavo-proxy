@@ -24,5 +24,9 @@ if __name__=="__main__":
         path=root/"config.json";path.write_bytes(encoded(doc))
         result=subprocess.run([str(exe),"--config",str(path)],capture_output=True,timeout=TIMEOUT)
         assert result.returncode==2 and result.stdout==b"" and result.stderr==b"TLS outbounds require yavo-proxy-tls --config FILE\n", (result.returncode,result.stdout,result.stderr)
+        # The old ordinary binary has no opt-in signal owner either.
+        # The extra flag must not silently turn it into that product.
+        opt=subprocess.run([str(exe),"--config",str(path),"--graceful-stop"],capture_output=True,timeout=TIMEOUT)
+        assert opt.returncode==2 and opt.stdout==b"" and opt.stderr.startswith(b"usage:"),(opt.returncode,opt.stdout,opt.stderr)
         for s in fixtures:no_dial(s)
     print(json.dumps({"status":"passed","checks":1,"cases":["ordinary binary rejects TLS-marked config before any readiness or dial"],"binary_sha256":hashlib.sha256(exe.read_bytes()).hexdigest()},sort_keys=True))

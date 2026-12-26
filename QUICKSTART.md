@@ -213,4 +213,4 @@ proxy 仓库尚未指定许可证。本包为仓库所有者测试自用，未�
 
 独立的 Linux x86-64 TLS 上游实验入口不在此普通运行包或既有普通 CI 门内。
 如需要实际 TLS 包裹 SOCKS5 上游，查看源码仓库的 native/README.md；不能用普通
-yavo-proxy 命令启用它，也不能将 HTTPS 透传当成代理自身 TLS。
+yavo-proxy 命令启用它，也不能将 HTTPS 透传当成代理自身 TLS。需要显式Linux协作SIGINT/SIGTERM停机时，使用独立的统一TLS-capable包及其 `--graceful-stop` 选项；本普通包保持旧信号行为。

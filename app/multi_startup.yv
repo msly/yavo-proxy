@@ -7,22 +7,35 @@ fn stopAll(ready: &Vec[Startup]) {
     for i in 0..(*ready).len() { netserve.stop((*ready)[i].server) }
 }
 
+pub fn recordFailure(state: Arc[Mutex[IngressState]], index: int, e: tcp.Error) {
+    with g = state.lock() {
+        if g.failedIndex < 0 {
+            g.failedIndex = index
+            match e {
+                .Io(code) => g.failureIo = code
+                _ => {}
+            }
+        }
+        g.stopping = true
+    }
+}
+
+pub fn markStopping(state: Arc[Mutex[IngressState]]) {
+    with g = state.lock() { g.stopping = true }
+}
+
+pub fn stopping(state: Arc[Mutex[IngressState]]) -> bool {
+    with g = state.lock() { return g.stopping }
+    return true
+}
+
 fn serveInlet[H: StreamHandler](ready: &Vec[Startup], handlers: &Vec[H], state: sink Arc[Mutex[IngressState]], index: int) {
     netserve.serve[H]((*ready)[index].server, (*ready)[index].listener, (*handlers)[index], 100) catch e {
-        with g = state.lock() {
-            if g.failedIndex < 0 {
-                g.failedIndex = index
-                match e {
-                    .Io(code) => g.failureIo = code
-                    _ => {}
-                }
-            }
-            g.stopping = true
-        }
+        recordFailure(state, index, e)
         stopAll(ready)
         return
     }
-    with g = state.lock() { g.stopping = true }
+    markStopping(state)
     stopAll(ready)
 }
 
@@ -48,12 +61,14 @@ pub fn serveWith[H: StreamHandler](settings: Arc[Config], handlers: Vec[H], stat
         lines.push(format("listen.${inlet.name}=${bound.address}\n"))
         ready.push(bound)
     }
-    // No readiness announcement until every listener and server exists.
-    // A bind or output error drops local owners before starting threads.
     io.writeAll(lines) catch _ { return 1 }
     scope {
         for i in 0..ready.len() { spawn serveInlet(&ready, &handlers, state.clone(), i) }
     }
+    return report(settings, state)
+}
+
+pub fn report(settings: Arc[Config], state: Arc[Mutex[IngressState]]) -> int {
     var failed = -1
     var code = -1
     with g = state.lock() {

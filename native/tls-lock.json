@@ -1,7 +1,7 @@
 {
   "profile": "experimental-linux-x86_64-static-openssl",
-  "yavo_commit": "159c6d1683340ed3db8d02ff0abf102d32f900a7",
-  "yavo_tree": "8815b5c25b1dfff0744c176482a9ca23c2c8874e",
+  "yavo_commit": "b7e01db6b9073e357d2748c4cd9adc7e1e8b2912",
+  "yavo_tree": "354a36874d57f0ea18c633b25a480eef0044989b",
   "zig_version": "0.17.1",
   "zig_sha256": "58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b",
   "openssl_version": "3.5.10",

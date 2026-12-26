@@ -56,6 +56,10 @@ def main(a):
                            "notice":v["notice"],
                            "input_archives_sha256":{k:LOCK["archives"][k] for k in v["archives"]},
                            "scope":"static link input; not per-member composition proof"})
+    components.append({"name":"trusted local Linux signalfd controller",
+                       "source_sha256":build["application_inputs"]["native/shutdown.c"],
+                       "object_sha256":build["shutdown_shim_sha256"],
+                       "scope":"project-owned shim; not a public FFI or system signal handler"})
     components.append({"name":"Yavo generated runtime and standard library",
                        "source_commit":LOCK["yavo_commit"],"license_summary":"Apache-2.0"})
     components.append({"name":"Zig","version":LOCK["zig_version"],"scope":"build tool, not included",
