@@ -73,6 +73,43 @@ fn targetPorts(text: str, span: JsonSpan, listen: int) -> Vec[int] ! ConfigError
     return ports
 }
 
+// Root JSON scanner already validates the full array. Only string
+// elements whose decoded value is a canonical numeric endpoint can pass.
+// A literal non-delimiter comma inside a string cannot be a valid endpoint.
+fn addEndpoint(text: str, a: int, b: int, listen: int, targets: inout Vec[Target]) -> () ! ConfigError {
+    if targets.len() == targetLimit() { return err(issue("too-many-targets", a)) }
+    var start = a
+    var end = b
+    while start < end && space(text[start]) { start += 1 }
+    while end > start && space(text[end - 1]) { end -= 1 }
+    if start == end { return err(issue("target-address", start)) }
+    let value = try stringAt(text, JsonSpan{start: start, end: end})
+    let target = route.numericTarget(value)
+    if target.port == 0 { return err(issue("target-address", start)) }
+    if target.ip == route.loopbackIp() && target.port == listen {
+        return err(issue("listener-target-conflict", start))
+    }
+    if route.targetIndex(targets, target.ip, target.port) != 0 { return err(issue("duplicate-target", start)) }
+    targets.push(target)
+}
+
+fn explicitTargets(text: str, span: JsonSpan, listen: int) -> Vec[Target] ! ConfigError {
+    if text[span.start] != '[' { return err(issue("expected-target-array", span.start)) }
+    let end = span.end - 1
+    var start = span.start + 1
+    while start < end && space(text[start]) { start += 1 }
+    if start == end { return err(issue("no-targets", span.start)) }
+    var targets: Vec[Target] = []
+    for i in start..end {
+        if text[i] == ',' {
+            try addEndpoint(text, start, i, listen, &targets)
+            start = i + 1
+        }
+    }
+    try addEndpoint(text, start, end, listen, &targets)
+    return targets
+}
+
 // Nested objects are selected with the same strict scanner. The root depth
 // stays at two, preserving the original nested-value error contract.
 fn absoluteSpan(parent: JsonSpan, child: JsonSpan) -> JsonSpan {
@@ -96,7 +133,7 @@ struct UpstreamSpec {
     port: int
 }
 
-fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []int) -> UpstreamSpec ! ConfigError {
+fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target) -> UpstreamSpec ! ConfigError {
     let keys = ["name".toString(), "ip".toString(), "port".toString()]
     let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
         return err(issue(e.code, span.start + e.offset))
@@ -112,64 +149,65 @@ fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []int) -> Upstr
     if ip != "127.0.0.1" { return err(issue("upstream-ip", ipPos.start)) }
     let portPos = absoluteSpan(span, parts[2])
     let port = try numberAt(text, portPos.start, portPos.end, 1, 65535)
-    if port == listen || route.selectPort(allowed, port) != 0 {
+    if port == listen || route.targetIndex(allowed, route.loopbackIp(), port) != 0 {
         return err(issue("upstream-port-conflict", portPos.start))
     }
     return UpstreamSpec{name: name, port: port}
 }
 
-fn targetKeys(allowed: []int) -> Vec[String] {
+fn targetKeys(allowed: []Target, multi: bool) -> Vec[String] {
     var keys: Vec[String] = []
-    for target in allowed { keys.push(format("${target}")) }
+    for target in allowed {
+        if multi { keys.push(route.targetKey(target)) } else { keys.push(format("${target.port}")) }
+    }
     return keys
 }
 
 fn routePlan(text: str, upstream: JsonSpan, mapping: JsonSpan, listen: int,
-    allowed: []int) -> RoutePlan ! ConfigError {
+    targets: sink Vec[Target], multi: bool) -> RoutePlan ! ConfigError {
+    var plan = RoutePlan{targets: targets, multiAddress: multi}
     if mapping.start < 0 {
+        // Explicit v2 requires one route for every endpoint, even direct.
         if upstream.start >= 0 { return err(issue("missing-routes", upstream.start)) }
-        return RoutePlan{}
+        if multi { return err(issue("missing-routes", 0)) }
+        return plan
     }
     var name = String{}
-    var port = 0
     if upstream.start >= 0 {
-        var spec = try upstreamSpec(text, upstream, listen, allowed)
-        port = spec.port
+        var spec = try upstreamSpec(text, upstream, listen, plan.targets)
+        plan.upstreamPort = spec.port
         name = take(&spec.name)
     }
-    // Use the already-validated target list as the finite strict field set:
-    // no independent JSON object parser, and decoded duplicate keys (including
-    // escaped decimal digits) retain the library's exact error.
-    let keys = targetKeys(allowed)
+    let keys = targetKeys(plan.targets, multi)
     let slots = json.selectObjectStrict(text[mapping.start..mapping.end], keys, 1) catch e {
         return err(issue(e.code, mapping.start + e.offset))
     }
-    var via: Vec[int] = []
-    for i in 0..allowed.len() {
+    var count = 0
+    for i in 0..plan.targets.len() {
         if slots[i].start < 0 { return err(issue("missing-route", mapping.start)) }
         let valuePos = absoluteSpan(mapping, slots[i])
         let value = try stringAt(text, valuePos)
         if value == "direct" { continue }
-        if port == 0 || value != name { return err(issue("route-outbound", valuePos.start)) }
-        via.push(allowed[i])
+        if plan.upstreamPort == 0 || value != name { return err(issue("route-outbound", valuePos.start)) }
+        plan.targets[i].chained = true
+        count += 1
+        if !multi { plan.upstreamTargets.push(plan.targets[i].port) }
     }
-    if port != 0 && via.len() == 0 { return err(issue("unused-upstream", upstream.start)) }
-    return RoutePlan{upstreamPort: port, upstreamTargets: via}
+    if plan.upstreamPort != 0 && count == 0 { return err(issue("unused-upstream", upstream.start)) }
+    return plan
 }
 
-// Same finite key set and strict selector as routes: the key is the
-// already authorized actual target port, the value its optional virtual
-// host:port. Each kind (static or DNS) has at most targetLimit() entries.
-fn addHostAliases(text: str, span: JsonSpan, allowed: []int, dns: bool,
+// Static alias authority is unique across all entries. Only explicit v2
+// DNS records may share a complete virtual authority, and only if every
+// member has the same actual port (DNS supplies an address, not a port).
+fn addHostAliases(text: str, span: JsonSpan, allowed: []Target, dns: bool, multi: bool,
     out: inout Vec[HostAlias]) -> () ! ConfigError {
     if span.start < 0 { return }
     let initial = out.len()
-    let keys = targetKeys(allowed)
+    let keys = targetKeys(allowed, multi)
     let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
         return err(issue(e.code, span.start + e.offset))
     }
-    // Report alias conflicts in original source order, independent of the
-    // operator's targetPorts ordering. The table contains at most 16 slots.
     var after = -1
     for count in 0..allowed.len() {
         var index = -1
@@ -188,9 +226,15 @@ fn addHostAliases(text: str, span: JsonSpan, allowed: []int, dns: bool,
         if requested == 0 { return err(issue("host-alias-authority", pos.start)) }
         let colon = value.find(":") ?? return err(issue("host-alias-authority", pos.start))
         let host = value[0..colon]
-        if route.aliasPort(out, host, requested) != 0 { return err(issue("duplicate-host-alias", pos.start)) }
-        // At most one entry of each kind per allowed target.
-        out.push(HostAlias{host: host.toString(), requestedPort: requested, targetPort: allowed[index], dns: dns})
+        for i in 0..out.len() {
+            let old: &HostAlias = &out[i]
+            if old.requestedPort == requested && route.sameAscii(old.host, host) {
+                if !multi || !dns || !old.dns || allowed[old.targetIndex - 1].port != allowed[index].port {
+                    return err(issue("duplicate-host-alias", pos.start))
+                }
+            }
+        }
+        out.push(HostAlias{host: host.toString(), requestedPort: requested, targetIndex: index + 1, dns: dns})
     }
     if out.len() == initial { return err(issue("no-host-aliases", span.start)) }
 }
@@ -200,7 +244,7 @@ struct DnsSpec {
     timeoutMs: int
 }
 
-fn dnsSpec(text: str, span: JsonSpan, listen: int, upstream: int, allowed: []int) -> DnsSpec ! ConfigError {
+fn dnsSpec(text: str, span: JsonSpan, listen: int, upstream: int, allowed: []Target) -> DnsSpec ! ConfigError {
     let keys = ["ip".toString(), "port".toString(), "timeoutMs".toString()]
     let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
         return err(issue(e.code, span.start + e.offset))
@@ -212,7 +256,7 @@ fn dnsSpec(text: str, span: JsonSpan, listen: int, upstream: int, allowed: []int
     if (try stringAt(text, ip)) != "127.0.0.1" { return err(issue("dns-ip", ip.start)) }
     let portPos = absoluteSpan(span, parts[1])
     let port = try numberAt(text, portPos.start, portPos.end, 1, 65535)
-    if port == listen || port == upstream || route.selectPort(allowed, port) != 0 {
+    if port == listen || port == upstream || route.targetIndex(allowed, route.loopbackIp(), port) != 0 {
         return err(issue("dns-port-conflict", portPos.start))
     }
     let ms = absoluteSpan(span, parts[2])
@@ -245,20 +289,37 @@ fn tcpSession(text: str, span: JsonSpan, handshakeMs: int) -> TcpSessionPolicy !
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString()]
     let slots = json.selectObjectStrict(text, keys, 2) catch e { return err(issue(e.code, e.offset)) }
-    for i in 0..6 {
+    for i in 0..4 {
         if slots[i].start < 0 { return err(issue("missing-key", 0)) }
     }
     let v = slots[0]
-    if text[v.start..v.end] != "1" { return err(issue("version", v.start)) }
+    let version = text[v.start..v.end]
+    let multi = version == "2"
+    if !multi && version != "1" { return err(issue("version", v.start)) }
+    if multi {
+        // Old v1 fields are never accepted as implicit v2 permission.
+        if slots[4].start >= 0 || slots[5].start >= 0 { return err(issue("version", v.start)) }
+        if slots[15].start < 0 { return err(issue("missing-key", 0)) }
+    } else {
+        if slots[4].start < 0 || slots[5].start < 0 { return err(issue("missing-key", 0)) }
+        if slots[15].start >= 0 { return err(issue("version-target-schema", slots[15].start)) }
+    }
     let protocol = try stringAt(text, slots[1])
     if protocol != "http" && protocol != "socks5" { return err(issue("protocol", slots[1].start)) }
     let listen = try numberAt(text, slots[2].start, slots[2].end, 0, 65535)
     let ms = try numberAt(text, slots[3].start, slots[3].end, 50, 60000)
-    let ip = try stringAt(text, slots[4])
-    if ip != "127.0.0.1" { return err(issue("target-ip", slots[4].start)) }
-    let ports = try targetPorts(text, slots[5], listen)
+    var ports: Vec[int] = []
+    var targets: Vec[Target] = []
+    if multi {
+        targets = try explicitTargets(text, slots[15], listen)
+    } else {
+        let ip = try stringAt(text, slots[4])
+        if ip != "127.0.0.1" { return err(issue("target-ip", slots[4].start)) }
+        ports = try targetPorts(text, slots[5], listen)
+        targets = route.legacyTargets(ports)
+    }
     var dispatch = 0
     if slots[6].start >= 0 {
         dispatch = try numberAt(text, slots[6].start, slots[6].end, 1, 60000)
@@ -273,12 +334,14 @@ pub fn parse(text: str) -> Config ! ConfigError {
             return err(issue("expected-bool", span.start))
         }
         if udp && protocol != "socks5" { return err(issue("udp-protocol", span.start)) }
+        if udp && multi { return err(issue("udp-v2-unsupported", span.start)) }
     }
-    var routing = try routePlan(text, slots[8], slots[9], listen, ports)
+    var routing = try routePlan(text, slots[8], slots[9], listen, targets, multi)
     if udp && routing.upstreamPort != 0 { return err(issue("udp-upstream-unsupported", slots[7].start)) }
     let policy = try tcpSession(text, slots[10], ms)
     if udp && policy.idleMs != 0 { return err(issue("udp-tcp-session-unsupported", slots[10].start)) }
-    try addHostAliases(text, slots[11], ports, false, &routing.hostAliases)
+    var aliases: Vec[HostAlias] = []
+    try addHostAliases(text, slots[11], routing.targets, false, multi, &aliases)
     var httpForward = false
     if slots[12].start >= 0 {
         let span = slots[12]
@@ -294,11 +357,12 @@ pub fn parse(text: str) -> Config ! ConfigError {
         return err(issue("dns-config-pair", 0))
     }
     if slots[13].start >= 0 {
-        let spec = try dnsSpec(text, slots[13], listen, routing.upstreamPort, ports)
-        try addHostAliases(text, slots[14], ports, true, &routing.hostAliases)
+        let spec = try dnsSpec(text, slots[13], listen, routing.upstreamPort, routing.targets)
+        try addHostAliases(text, slots[14], routing.targets, true, multi, &aliases)
         routing.dnsPort = spec.port
         routing.dnsTimeoutMs = spec.timeoutMs
     }
+    routing.hostAliases = aliases
     return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch, udpAssociate: udp, httpForward: httpForward,
         tcpIdleMs: policy.idleMs, tcpMaxSessionMs: policy.maxSessionMs, routing: routing}
 }

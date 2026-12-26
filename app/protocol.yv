@@ -166,6 +166,7 @@ pub struct Decision {
     code: int
     port: int = 0
     dnsIndex: int = 0
+    targetIndex: int = 0
     forward: bool = false
     headOnly: bool = false
     request: String
@@ -221,11 +222,11 @@ pub fn checkHead(head: str, allowed: []int, routing: RoutePlan, forwardEnabled: 
                 selected = route.selectAuthority(allowed, routing, target)
             }
             if !hostMatches || selected.port == 0 { return reject(403) }
-            if !forwarding { return Decision{code: 200, port: selected.port, dnsIndex: selected.dnsIndex, request: String{}} }
+            if !forwarding { return Decision{code: 200, port: selected.port, dnsIndex: selected.dnsIndex, targetIndex: selected.targetIndex, request: String{}} }
             var request = format("${method} ${uri.resource} HTTP/1.1\r\nHost: ${target[7..uri.authorityEnd]}\r\n")
             appendFields(&request, head, fields, options, true)
             request.push("Via: 1.1 yavo-proxy\r\nConnection: close\r\n\r\n")
-            return Decision{code: 200, port: selected.port, dnsIndex: selected.dnsIndex, forward: true, headOnly: method == "HEAD", request: request}
+            return Decision{code: 200, port: selected.port, dnsIndex: selected.dnsIndex, targetIndex: selected.targetIndex, forward: true, headOnly: method == "HEAD", request: request}
         }
         let field = fieldAt(head, at, at + end) ?? return reject(400)
         let name = head[field.start..field.colon]

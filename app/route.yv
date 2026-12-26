@@ -87,26 +87,91 @@ pub fn hostnamePort(authority: str) -> int {
     return port
 }
 
-pub struct HostAlias {
-    host: String
-    requestedPort: int
-    targetPort: int
-    dns: bool = false
+// Numeric identity is the unsigned IPv4 value held in Yavo's wide int.
+// No alternate spellings, wildcard, multicast, reserved class E or
+// conservative last-octet broadcast spelling. TCP is the only v2 transport.
+pub fn loopbackIp() -> int { return 2130706433 }
+
+pub fn validIp(ip: int) -> bool {
+    if ip < 16777216 || ip >= 3758096384 || ip % 256 == 255 { return false }
+    return true
 }
 
-pub fn aliasPort(aliases: []HostAlias, host: str, requested: int) -> int {
-    for i in 0..aliases.len() {
-        if aliases[i].requestedPort == requested && sameAscii(aliases[i].host, host) {
-            return aliases[i].targetPort
+pub fn wireIp(bytes: []byte, at: int) -> int {
+    if at < 0 || at > bytes.len() || bytes.len() - at < 4 { return 0 }
+    return int(bytes[at]) * 16777216 + int(bytes[at + 1]) * 65536 + int(bytes[at + 2]) * 256 + int(bytes[at + 3])
+}
+
+pub fn ipv4(text: str) -> int {
+    var ip = 0
+    var start = 0
+    var dots = 0
+    for i in 0..text.len() {
+        if text[i] == '.' {
+            let n = decimal(text[start..i])
+            if n < 0 || n > 255 || dots == 3 { return 0 }
+            ip = ip * 256 + n
+            dots += 1
+            start = i + 1
         }
+    }
+    let last = decimal(text[start..text.len()])
+    if dots != 3 || last < 0 || last > 255 { return 0 }
+    ip = ip * 256 + last
+    if !validIp(ip) { return 0 }
+    return ip
+}
+
+pub fn ipText(ip: int) -> String {
+    return format("${ip / 16777216}.${ip / 65536 % 256}.${ip / 256 % 256}.${ip % 256}")
+}
+
+pub struct Target {
+    ip: int = 0
+    port: int = 0
+    chained: bool = false
+}
+
+pub fn numericTarget(authority: str) -> Target {
+    let colon = authority.find(":") ?? return Target{}
+    let ip = ipv4(authority[0..colon])
+    let port = decimal(authority[colon + 1..authority.len()])
+    if ip == 0 || port < 1 || port > 65535 { return Target{} }
+    return Target{ip: ip, port: port}
+}
+
+pub fn targetKey(target: Target) -> String {
+    return format("${ipText(target.ip)}:${target.port}")
+}
+
+// 1-based identity into an immutable normalized endpoint table.
+pub fn targetIndex(targets: []Target, ip: int, port: int) -> int {
+    if !validIp(ip) || port < 1 || port > 65535 { return 0 }
+    for i in 0..targets.len() {
+        if targets[i].ip == ip && targets[i].port == port { return i + 1 }
     }
     return 0
 }
 
-// Only the configuration parser admits this plan: every listed target is
-// authorized by targetPorts and explicitly selects the single named SOCKS5
-// upstream instead of direct. Zero/empty preserves the original direct path.
+pub fn legacyTargets(ports: []int) -> Vec[Target] {
+    var out: Vec[Target] = []
+    for port in ports { out.push(Target{ip: loopbackIp(), port: port}) }
+    return out
+}
+
+pub struct HostAlias {
+    host: String
+    requestedPort: int
+    targetIndex: int
+    dns: bool = false
+}
+
+// Both config versions normalize to the same exact endpoint table. The
+// old per-port projection is retained only for the v1 compatibility tests;
+// actual TCP routing never uses it. UDP is deliberately v1-only.
 pub struct RoutePlan {
+    targets: Vec[Target] = []
+    multiAddress: bool = false
     upstreamPort: int = 0
     upstreamTargets: Vec[int] = []
     hostAliases: Vec[HostAlias] = []
@@ -114,29 +179,46 @@ pub struct RoutePlan {
     dnsTimeoutMs: int = 0
 }
 
-// A positive dnsIndex references the operator's immutable alias record
-// (one-based); numeric and static alias selections never request DNS.
+pub fn legacyPlan(ports: []int) -> RoutePlan {
+    return RoutePlan{targets: legacyTargets(ports)}
+}
+
 pub struct Selection {
     port: int = 0
+    targetIndex: int = 0
     dnsIndex: int = 0
+}
+
+pub fn selectNumeric(allowed: []int, plan: RoutePlan, ip: int, port: int) -> Selection {
+    let index = targetIndex(plan.targets, ip, port)
+    if index > 0 { return Selection{port: plan.targets[index - 1].port, targetIndex: index} }
+    // Compatibility with the original standalone pure classifiers, whose
+    // callers explicitly supplied only a legacy port list. The production
+    // loader always supplies nonempty normalized targets; the dialer has
+    // no fallback if its endpoint index is missing.
+    if plan.targets.len() == 0 && !plan.multiAddress && ip == loopbackIp() {
+        return Selection{port: selectPort(allowed, port)}
+    }
+    return Selection{}
 }
 
 pub fn selectNamed(allowed: []int, plan: RoutePlan, host: str, requested: int) -> Selection {
     for i in 0..plan.hostAliases.len() {
         let a: &HostAlias = &plan.hostAliases[i]
         if a.requestedPort == requested && sameAscii(a.host, host) {
-            let port = selectPort(allowed, a.targetPort)
-            if port == 0 { return Selection{} }
-            if a.dns { return Selection{port: port, dnsIndex: i + 1} }
-            return Selection{port: port}
+            let index = a.targetIndex
+            if index < 1 || index > plan.targets.len() { return Selection{} }
+            let target = plan.targets[index - 1]
+            if a.dns { return Selection{port: target.port, targetIndex: index, dnsIndex: i + 1} }
+            return Selection{port: target.port, targetIndex: index}
         }
     }
     return Selection{}
 }
 
 pub fn selectAuthority(allowed: []int, plan: RoutePlan, authority: str) -> Selection {
-    let numeric = authorityPort(authority)
-    if numeric != 0 { return Selection{port: selectPort(allowed, numeric)} }
+    let numeric = numericTarget(authority)
+    if numeric.port != 0 { return selectNumeric(allowed, plan, numeric.ip, numeric.port) }
     if plan.hostAliases.len() == 0 { return Selection{} }
     let requested = hostnamePort(authority)
     if requested == 0 { return Selection{} }
@@ -144,8 +226,7 @@ pub fn selectAuthority(allowed: []int, plan: RoutePlan, authority: str) -> Selec
     return selectNamed(allowed, plan, authority[0..colon], requested)
 }
 
-// The numeric-only projection is not proof that DNS has succeeded. The
-// network path must carry the Selection's dnsIndex as well.
+// Compatibility inspectors for frozen v1 tests. Never the network path.
 pub fn namedTarget(allowed: []int, plan: RoutePlan, host: str, requested: int) -> int {
     return selectNamed(allowed, plan, host, requested).port
 }

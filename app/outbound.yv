@@ -5,24 +5,29 @@ use dns
 
 pub struct Tunnel {
     peer: Stream
-    // Zero means direct: the SOCKS server will query peer.localEndpoint.
-    // A chained success carries the trusted upstream SOCKS5 BND.PORT,
-    // accepted only with an exact 127.0.0.1 IPv4 BND address.
+    // Zero port means direct: query peer.localEndpoint. A chained success
+    // carries the trusted upstream's validated IPv4 BND identity.
+    boundIp: int = 0
     boundPort: int = 0
+}
+
+struct Bound {
+    ip: int
+    port: int
 }
 
 fn loopback(port: int) -> Endpoint {
     return Endpoint{ip: "127.0.0.1".toString(), port: port}
 }
 
-fn handshake(peer: Stream, destination: int, end: int) -> int ! tcp.Error {
+fn handshake(peer: Stream, destination: Target, end: int, multi: bool) -> Bound ! tcp.Error {
     let greet: Vec[byte] = [5, 1, 0]
     try net.write(peer, greet, try relay.remaining(end))
     let selected = try relay.readExact(peer, 2, end)
     if selected[0] != 5 || selected[1] != 0 { return err(.InvalidArgument) }
 
-    // Only the validated operator's numeric IPv4 target can be requested.
-    let connect: Vec[byte] = [5, 1, 0, 1, 127, 0, 0, 1, byte(destination / 256), byte(destination % 256)]
+    let ip = destination.ip
+    let connect: Vec[byte] = [5, 1, 0, 1, byte(ip / 16777216), byte(ip / 65536 % 256), byte(ip / 256 % 256), byte(ip % 256), byte(destination.port / 256), byte(destination.port % 256)]
     try net.write(peer, connect, try relay.remaining(end))
     let header = try relay.readExact(peer, 4, end)
     if header[0] != 5 || header[1] != 0 || header[2] != 0 || header[3] != 1 {
@@ -30,36 +35,53 @@ fn handshake(peer: Stream, destination: int, end: int) -> int ! tcp.Error {
     }
     let addr = try relay.readExact(peer, 6, end)
     let bound = int(addr[4]) * 256 + int(addr[5])
-    if addr[0] != 127 || addr[1] != 0 || addr[2] != 0 || addr[3] != 1 || bound == 0 {
+    let actualIp = route.wireIp(addr, 0)
+    if bound == 0 || !route.validIp(actualIp) || (!multi && actualIp != route.loopbackIp()) {
         return err(.InvalidArgument)
     }
-    return bound
+    return Bound{ip: actualIp, port: bound}
 }
 
-// All paths retain the operator's target whitelist and one absolute session
-// deadline. A routed connection owns just the socket to the configured
-// trusted local proxy; any handshake failure drops it, with no direct retry.
-pub fn connect(allowed: []int, routing: RoutePlan, target: int, dnsIndex: int, end: int) -> Tunnel ! tcp.Error {
-    let destination = route.selectPort(allowed, target)
-    if destination == 0 { return err(.InvalidArgument) }
-    if dnsIndex != 0 {
-        // The selected alias is tied to this authorized destination. The
-        // DNS socket is dropped before any origin or upstream dial.
-        if dnsIndex < 1 || dnsIndex > routing.hostAliases.len() { return err(.InvalidArgument) }
-        let a: &HostAlias = &routing.hostAliases[dnsIndex - 1]
-        if !a.dns || a.targetPort != destination || route.selectPort(allowed, routing.dnsPort) != 0 ||
-            routing.dnsPort == routing.upstreamPort { return err(.InvalidArgument) }
-        try dns.confirmLoopback(a.host, routing.dnsPort, routing.dnsTimeoutMs, end)
+fn resolve(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> int ! tcp.Error {
+    if index < 1 || index > routing.targets.len() { return err(.InvalidArgument) }
+    if dnsIndex == 0 { return index }
+    if dnsIndex < 1 || dnsIndex > routing.hostAliases.len() { return err(.InvalidArgument) }
+    let a: &HostAlias = &routing.hostAliases[dnsIndex - 1]
+    if !a.dns || a.targetIndex != index ||
+        route.targetIndex(routing.targets, route.loopbackIp(), routing.dnsPort) != 0 ||
+        routing.dnsPort == routing.upstreamPort { return err(.InvalidArgument) }
+    let port = routing.targets[index - 1].port
+    var ips: Vec[int] = []
+    for i in 0..routing.hostAliases.len() {
+        let member: &HostAlias = &routing.hostAliases[i]
+        if member.dns && member.requestedPort == a.requestedPort && route.sameAscii(member.host, a.host) {
+            if member.targetIndex < 1 || member.targetIndex > routing.targets.len() { return err(.InvalidArgument) }
+            let target = routing.targets[member.targetIndex - 1]
+            if target.port != port { return err(.InvalidArgument) }
+            ips.push(target.ip)
+        }
     }
-    if !route.viaUpstream(routing, destination) {
-        let peer = try net.connect(loopback(destination), try relay.remaining(end))
+    // After the entire answer set is validated, choose the first observed
+    // exact numeric identity, once. Never resolve again or retry another.
+    let ip = try dns.resolveAllowed(a.host, ips, routing.dnsPort, routing.dnsTimeoutMs, end)
+    let selected = route.targetIndex(routing.targets, ip, port)
+    if selected == 0 { return err(.InvalidArgument) }
+    return selected
+}
+
+pub fn connect(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> Tunnel ! tcp.Error {
+    let selected = try resolve(routing, index, dnsIndex, end)
+    let target = routing.targets[selected - 1]
+    if !route.validIp(target.ip) || target.port < 1 || target.port > 65535 { return err(.InvalidArgument) }
+    if !target.chained {
+        let peer = try net.connect(Endpoint{ip: route.ipText(target.ip), port: target.port}, try relay.remaining(end))
         return Tunnel{peer: peer}
     }
     let hop = routing.upstreamPort
-    if hop < 1 || hop > 65535 || route.selectPort(allowed, hop) != 0 {
+    if hop < 1 || hop > 65535 || route.targetIndex(routing.targets, route.loopbackIp(), hop) != 0 {
         return err(.InvalidArgument)
     }
     let peer = try net.connect(loopback(hop), try relay.remaining(end))
-    let bound = try handshake(peer, destination, end)
-    return Tunnel{peer: peer, boundPort: bound}
+    let bound = try handshake(peer, target, end, routing.multiAddress)
+    return Tunnel{peer: peer, boundIp: bound.ip, boundPort: bound.port}
 }
