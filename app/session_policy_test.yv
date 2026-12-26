@@ -1,0 +1,35 @@
+use config
+
+fn rejected(text: str, cause: str) -> bool {
+    let _ = config.parse(text) catch e { return e.code == cause && e.offset >= 0 }
+    return false
+}
+
+fn doc(prefix: str, suffix: str) -> String { return format("${prefix}${suffix}") }
+
+fn main() {
+    let base = "{\"version\":1,\"protocol\":\"socks5\",\"listenPort\":0,\"timeoutMs\":300,\"targetIp\":\"127.0.0.1\",\"targetPorts\":[6281]"
+    let old = config.parse(format("${base}}")) catch _ {
+        assert(false)
+        return
+    }
+    assert(old.tcpIdleMs == 0 && old.tcpMaxSessionMs == 0 && old.timeoutMs == 300)
+    let prefix = format("${base},\"tcpSession\":")
+    let low = config.parse(doc(prefix, "{\"idleMs\":100,\"maxSessionMs\":300}}")) catch _ {
+        assert(false)
+        return
+    }
+    let high = config.parse(doc(prefix, "{\"idleMs\":60000,\"maxSessionMs\":3600000}}")) catch _ {
+        assert(false)
+        return
+    }
+    assert(low.tcpIdleMs == 100 && low.tcpMaxSessionMs == 300)
+    assert(high.tcpIdleMs == 60000 && high.tcpMaxSessionMs == 3600000)
+    assert(rejected(doc(prefix, "{\"idleMs\":99,\"maxSessionMs\":300}}"), "integer-range"))
+    assert(rejected(doc(prefix, "{\"idleMs\":300,\"maxSessionMs\":299}}"), "tcp-session-range"))
+    assert(rejected(doc(prefix, "{\"idleMs\":100,\"maxSessionMs\":300,\"idleMs\":200}}"), "duplicate-key"))
+    assert(rejected(doc(prefix, "{\"maxSessionMs\":300}}"), "missing-tcp-session-key"))
+    assert(rejected(doc(prefix, "{\"idleMs\":100,\"maxSessionMs\":3600001}}"), "integer-range"))
+    assert(rejected(doc(prefix, "{\"idleMs\":100,\"maxSessionMs\":300},\"udpAssociate\":true}"), "udp-tcp-session-unsupported"))
+    println("tcpSession: 9 explicit/default and strict policy checks passed")
+}

@@ -29,7 +29,8 @@ fn reject(client: Stream, code: int) {
 }
 
 fn connectTunnel(client: Stream, allowed: []int, routing: RoutePlan, head: sink Vec[byte],
-    early: []byte, end: int) {
+    early: []byte, budget: Budget) {
+    let end = budget.handshakeEnd
     let request = String.fromUtf8(head) catch _ {
         reject(client, 400)
         return
@@ -55,10 +56,11 @@ fn connectTunnel(client: Stream, allowed: []int, routing: RoutePlan, head: sink 
         let writeMs = relay.remaining(end) catch _ { return }
         net.write(tunnel.peer, early, writeMs) catch _ { return }
     }
-    let _ = relay.exchange(client, tunnel.peer, end)
+    let _ = relay.exchangeSession(client, tunnel.peer, budget)
 }
 
-fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, end: int) {
+fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget) {
+    let end = budget.handshakeEnd
     var head: Vec[byte] = []
     var part: Vec[byte] = []
     part.reserve(512)
@@ -80,7 +82,7 @@ fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, end: int) {
             let k = head.len()
             if k >= 4 && head[k - 4] == 13 && head[k - 3] == 10 &&
                 head[k - 2] == 13 && head[k - 1] == 10 {
-                connectTunnel(client, allowed, routing, take(&head), part[i + 1..n], end)
+                connectTunnel(client, allowed, routing, take(&head), part[i + 1..n], budget)
                 return
             }
             if k >= protocol.headLimit() {
@@ -94,11 +96,15 @@ fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, end: int) {
 pub struct Handler: StreamHandler {
     settings: Config
     fn handle(self, stream: Stream) -> ServeAction {
-        let end = tcp.nowMs() + self.settings.timeoutMs
+        let start = tcp.nowMs()
+        let end = start + self.settings.timeoutMs
+        var hard = end
+        if self.settings.tcpMaxSessionMs > 0 { hard = start + self.settings.tcpMaxSessionMs }
+        let budget = Budget{handshakeEnd: end, hardEnd: hard, idleMs: self.settings.tcpIdleMs}
         if self.settings.socks {
-            socks5.serveOne(stream, self.settings.targetPorts, self.settings.routing, end, self.settings.udpAssociate)
+            socks5.serveOne(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.udpAssociate)
         } else {
-            serveOne(stream, self.settings.targetPorts, self.settings.routing, end)
+            serveOne(stream, self.settings.targetPorts, self.settings.routing, budget)
         }
         return .Continue
     }

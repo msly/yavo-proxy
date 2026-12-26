@@ -85,7 +85,8 @@ fn fail(client: Stream, code: byte) {
     let _ = net.write(client, msg, 100)
 }
 
-pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, end: int, udpEnabled: bool) {
+pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, udpEnabled: bool) {
+    let end = budget.handshakeEnd
     let greeting = relay.readExact(client, 2, end) catch _ { return }
     if greeting[0] != 5 { return }
     let methods = relay.readExact(client, int(greeting[1]), end) catch _ { return }
@@ -110,7 +111,7 @@ pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, end: int, ud
     if udpEnabled && head[1] == 3 {
         // The parser already rejects this combination; keep the handler
         // fail-closed even if a future internal caller constructs a plan.
-        if routing.upstreamPort != 0 || routing.upstreamTargets.len() != 0 {
+        if routing.upstreamPort != 0 || routing.upstreamTargets.len() != 0 || budget.idleMs != 0 {
             fail(client, 7)
             return
         }
@@ -158,5 +159,5 @@ pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, end: int, ud
         return
     }
     net.write(client, response, replyMs) catch _ { return }
-    let _ = relay.exchange(client, tunnel.peer, end)
+    let _ = relay.exchangeSession(client, tunnel.peer, budget)
 }

@@ -8,6 +8,8 @@ pub struct Config {
     socks: bool
     maxDispatchMs: int = 0
     udpAssociate: bool = false
+    tcpIdleMs: int = 0
+    tcpMaxSessionMs: int = 0
     routing: RoutePlan
 }
 
@@ -149,12 +151,32 @@ fn routePlan(text: str, upstream: JsonSpan, mapping: JsonSpan, listen: int,
     return RoutePlan{upstreamPort: port, upstreamTargets: via}
 }
 
-// The original six fields are required; dispatch, UDP and routing are opt-in. No implicit configuration discovery,
+struct TcpSessionPolicy {
+    idleMs: int = 0
+    maxSessionMs: int = 0
+}
+
+fn tcpSession(text: str, span: JsonSpan, handshakeMs: int) -> TcpSessionPolicy ! ConfigError {
+    if span.start < 0 { return TcpSessionPolicy{} }
+    let keys = ["idleMs".toString(), "maxSessionMs".toString()]
+    let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
+        return err(issue(e.code, span.start + e.offset))
+    }
+    if parts[0].start < 0 || parts[1].start < 0 { return err(issue("missing-tcp-session-key", span.start)) }
+    let idle = absoluteSpan(span, parts[0])
+    let hard = absoluteSpan(span, parts[1])
+    let idleMs = try numberAt(text, idle.start, idle.end, 100, 60000)
+    let maxSessionMs = try numberAt(text, hard.start, hard.end, 100, 3600000)
+    if maxSessionMs < idleMs || maxSessionMs < handshakeMs { return err(issue("tcp-session-range", hard.start)) }
+    return TcpSessionPolicy{idleMs: idleMs, maxSessionMs: maxSessionMs}
+}
+
+// The original six fields are required; dispatch, UDP, routing and TCP session policy are opt-in. No implicit configuration discovery,
 // schema fallback, host lookup, or merging with the legacy CLI.
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString()]
     let slots = json.selectObjectStrict(text, keys, 2) catch e { return err(issue(e.code, e.offset)) }
     for i in 0..6 {
         if slots[i].start < 0 { return err(issue("missing-key", 0)) }
@@ -185,7 +207,10 @@ pub fn parse(text: str) -> Config ! ConfigError {
     }
     let routing = try routePlan(text, slots[8], slots[9], listen, ports)
     if udp && routing.upstreamPort != 0 { return err(issue("udp-upstream-unsupported", slots[7].start)) }
-    return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch, udpAssociate: udp, routing: routing}
+    let policy = try tcpSession(text, slots[10], ms)
+    if udp && policy.idleMs != 0 { return err(issue("udp-tcp-session-unsupported", slots[10].start)) }
+    return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch, udpAssociate: udp,
+        tcpIdleMs: policy.idleMs, tcpMaxSessionMs: policy.maxSessionMs, routing: routing}
 }
 
 // Exactly one explicitly selected regular input. Read at most 8192+1 bytes

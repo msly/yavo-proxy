@@ -6,10 +6,11 @@ pub fn selectPort(ports: []int, requested: int) -> int {
     return 0
 }
 
-// Canonical, nonnegative decimal spelling; all allowed numeric values in
-// this application fit in five digits. No signs, exponents or leading zero.
+// Canonical, nonnegative decimal spelling. Seven digits cover the bounded
+// TCP session duration as well as ports; callers enforce their own ranges.
+// No signs, exponents or leading zero.
 pub fn decimal(text: str) -> int {
-    if text.len() == 0 || text.len() > 5 || (text.len() > 1 && text[0] == '0') { return -1 }
+    if text.len() == 0 || text.len() > 7 || (text.len() > 1 && text[0] == '0') { return -1 }
     var n = 0
     for i in 0..text.len() {
         let c = text[i]

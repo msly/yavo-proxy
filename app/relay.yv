@@ -1,4 +1,4 @@
-use std/{net, tcp}
+use std/{net, sync, tcp}
 
 pub fn remaining(end: int) -> int ! tcp.Error {
     let ms = end - tcp.nowMs()
@@ -43,6 +43,114 @@ pub fn exchange(client: Stream, upstream: Stream, end: int) -> bool {
     scope {
         let outbound = spawn pump(&client, &upstream, end)
         let back = pump(&upstream, &client, end)
+        let out = outbound.join()
+        return back == 0 && out == 0
+    }
+}
+
+// One hard clock starts at worker dispatch. In the opt-in policy the old
+// timeout still bounds all handshake operations; idle starts after success
+// and any coalesced client bytes have been forwarded.
+pub struct Budget {
+    handshakeEnd: int
+    hardEnd: int
+    idleMs: int
+}
+
+struct RelayClock {
+    lastWrite: int
+    stopped: bool = false
+}
+
+fn window(last: int, now: int, hard: int, idle: int) -> int {
+    let hardLeft = hard - now
+    let idleLeft = idle - (now - last)
+    if hardLeft < idleLeft { return hardLeft }
+    return idleLeft
+}
+
+fn liveMs(clock: Mutex[RelayClock], budget: Budget) -> int {
+    with g = clock.lock() {
+        if g.stopped { return 0 }
+        let left = window(g.lastWrite, tcp.nowMs(), budget.hardEnd, budget.idleMs)
+        if left <= 0 {
+            g.stopped = true
+            return 0
+        }
+        return left
+    }
+    return 0
+}
+
+fn stop(clock: Mutex[RelayClock]) {
+    with g = clock.lock() { g.stopped = true }
+}
+
+// Only a successful, nonempty whole write counts as observed progress. A
+// read, EOF, retry or wakeup does not. Once stopped, a concurrent completion
+// cannot reopen the session or extend the hard deadline.
+fn wrote(clock: Mutex[RelayClock], budget: Budget) -> bool {
+    with g = clock.lock() {
+        if g.stopped { return false }
+        let now = tcp.nowMs()
+        if window(g.lastWrite, now, budget.hardEnd, budget.idleMs) <= 0 {
+            g.stopped = true
+            return false
+        }
+        g.lastWrite = now
+        return true
+    }
+    return false
+}
+
+fn pumpSession(src: &Stream, dst: &Stream, clock: &Mutex[RelayClock], budget: Budget) -> int {
+    var bytes: Vec[byte] = []
+    bytes.reserve(8192)
+    loop {
+        let left = liveMs(*clock, budget)
+        if left <= 0 { return 1 }
+        // Empty timeout is safe to retry: readInto publishes no bytes on
+        // failure. Bound each blocking read so an error in the other pump
+        // can be observed while keeping idle CPU wakeups small.
+        var readMs = left
+        if readMs > 100 { readMs = 100 }
+        let n = net.readInto(*src, &bytes, 8192, readMs) catch e {
+            match e {
+                .Timeout => continue
+                _ => {
+                    stop(*clock)
+                    return 1
+                }
+            }
+        }
+        let writeMs = liveMs(*clock, budget)
+        if writeMs <= 0 { return 1 }
+        if n == 0 {
+            net.shutdownWrite(*dst) catch _ {
+                stop(*clock)
+                return 1
+            }
+            return 0
+        }
+        // No partial-write count is exposed. Freeze this write's budget
+        // before entering the runtime. Even another direction's progress
+        // cannot renew a blocked whole write; never retry its unknown prefix.
+        net.write(*dst, bytes, writeMs) catch _ {
+            stop(*clock)
+            return 1
+        }
+        if !wrote(*clock, budget) { return 1 }
+    }
+}
+
+pub fn exchangeSession(client: Stream, upstream: Stream, budget: Budget) -> bool {
+    if budget.idleMs == 0 { return exchange(client, upstream, budget.handshakeEnd) }
+    // Borrow the shared clock and both owned streams for this scope only.
+    // The owner cannot close them until both directions have joined.
+    let clock = Mutex(RelayClock{lastWrite: tcp.nowMs()})
+    scope {
+        let outbound = spawn pumpSession(&client, &upstream, &clock, budget)
+        let back = pumpSession(&upstream, &client, &clock, budget)
         let out = outbound.join()
         return back == 0 && out == 0
     }
