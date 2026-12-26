@@ -58,6 +58,16 @@ def read_archive(data, expected_hash):
             and info["binary_bytes"] == len(found["yavo-proxy"]) and info["binary_mode"] == "0755",
             "binary provenance mismatch")
     require(info["profile"] == "release" and info["platform"] == "linux-x86_64-glibc", "wrong package")
+    portable = info["portable_release_build"]
+    require(portable["status"] == "built" and portable["application_commit"] == info["tested_app_commit"] and
+            portable["application_tree"] == info["tested_app_tree"] and portable["compiler_sha256"] == info["compiler_sha256"] and
+            portable["zig_sha256"] == info["zig_sha256"] and portable["binary_sha256"] == info["binary_sha256"] and
+            portable["binary_bytes"] == info["binary_bytes"] and portable["target"] == "x86_64-linux-gnu" and
+            portable["actual_cpu"] and all(row["cpu"] == "x86-64" and row["avx_avx2_avx512_bmi2_disabled"] for row in portable["actual_cpu"]) and
+            portable["isa_scan"]["instructions"] > 0 and not portable["isa_scan"]["avx_or_evex_vector_hits"] and
+            not portable["isa_scan"]["known_post_sse2_instruction_hits"] and
+            portable["glibc_symbol_versions"][-1] == info["highest_observed_glibc_symbol"],
+            "missing or inconsistent baseline release provenance")
     tests = info["tests"]
     require(tests["status"] == "passed" and tests["native"] == len(gate.NATIVE)
             and tests["profiles"] == {"release": sum(gate.COUNTS.values())}

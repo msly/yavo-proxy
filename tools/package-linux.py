@@ -84,6 +84,18 @@ def build(a):
     version = re.search(rb"(?m)^zig_version = ([^\r\n ]+)$", lock).group(1).decode()
     require(command(str(a.zig), "version") == version, "wrong Zig version")
     app_tree = git(ROOT, "rev-parse", app_commit + "^{tree}")
+    portable = json.loads((a.evidence / "portable-release-build.json").read_text())
+    require(portable["status"] == "built" and portable["application_commit"] == app_commit and
+            portable["application_tree"] == app_tree and portable["compiler_commit"] == PIN and
+            portable["compiler_tree"] == compiler_tree and portable["compiler_sha256"] == compiler_sha and
+            portable["zig_sha256"] == zig_sha and portable["zig_version"] == version and
+            portable["binary_sha256"] == bin_hash and portable["binary_bytes"] == len(data) and
+            portable["runtime_header_sha256"] == sha(read_file(a.compiler_source/"compiler/runtime/yavo_rt.h")) and
+            portable["target"] == "x86_64-linux-gnu" and portable["actual_cpu"] and
+            all(row["cpu"] == "x86-64" and row["avx_avx2_avx512_bmi2_disabled"] for row in portable["actual_cpu"]) and
+            portable["isa_scan"]["instructions"] > 0 and not portable["isa_scan"]["avx_or_evex_vector_hits"] and
+            not portable["isa_scan"]["known_post_sse2_instruction_hits"] and portable["glibc_symbol_versions"] == versions,
+            "missing or inconsistent actual portable release build evidence")
     recipe_commit = git(ROOT, "rev-parse", "HEAD")
     manifest = {
         "schema": 1, "kind": "tested candidate, not a formal release",
@@ -98,6 +110,7 @@ def build(a):
         "highest_observed_glibc_symbol": versions[-1],
         "packaging_host_glibc": os.confstr("CS_GNU_LIBC_VERSION"),
         "minimum_distribution_tested": False, "tests": result,
+        "portable_release_build": portable,
         "license_note": "Yavo Apache-2.0 license retained; proxy independent license not specified.",
     }
     files = {

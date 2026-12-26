@@ -2,7 +2,7 @@ name: Proxy Linux CI
 
 on:
   push:
-    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging]
+    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p25-portable-staging]
   pull_request:
     branches: [main]
 
@@ -61,14 +61,20 @@ jobs:
           set -euo pipefail
           YAVO="$RUNNER_TEMP/proxy-compiler/yavo"
           EVIDENCE="$RUNNER_TEMP/proxy-evidence"
-          command -v curl openssl readelf
+          command -v curl openssl readelf objdump
           python3 -B tests/check_pair_fixture.py | tee "$EVIDENCE/pair-fixture.json"
           mkdir -p out
           "$YAVO" fmt --check app/*.yv 2>&1 | tee "$EVIDENCE/fmt.txt"
           "$YAVO" check --project yavo.json --entry proxy --json | tee "$EVIDENCE/check.json"
           "$YAVO" test --project yavo.json --json | tee "$EVIDENCE/native.jsonl"
+          printf 'Native project Debug (not distributed): yavo build --project yavo.json --entry proxy -o out/yavo-proxy\n' > "$EVIDENCE/debug-build-command.txt"
+          sha256sum .ci-yavo/selfhost/driver.yv > "$EVIDENCE/debug-pinned-driver-sha256.txt"
           "$YAVO" build --project yavo.json --entry proxy -o out/yavo-proxy 2>&1 | tee "$EVIDENCE/build.txt"
-          "$YAVO" build app/main.yv --release -o out/yavo-proxy-release 2>&1 | tee "$EVIDENCE/build-release.txt"
+          # Distributable Release: exact checked emitter and pinned runtime,
+          # same driver optimization/strip flags, explicit Zig GNU baseline.
+          python3 -B tools/build-portable-linux.py --compiler "$YAVO" --compiler-source .ci-yavo \
+            --zig "$PROXY_ZIG" --work "$RUNNER_TEMP/proxy-portable-release" \
+            --evidence "$EVIDENCE" --output out/yavo-proxy-release | tee "$EVIDENCE/build-release.txt"
           sha256sum out/yavo-proxy-release | cut -d' ' -f1 | tee "$EVIDENCE/tested-release-sha256.txt"
       - name: All 21 real loopback protocol, routing and pressure regressions
         run: |
@@ -145,5 +151,7 @@ jobs:
           path: |
             ${{ runner.temp }}/proxy-compiler/receipt.json
             ${{ runner.temp }}/proxy-evidence/
+            ${{ runner.temp }}/proxy-portable-release/program.c
+            ${{ runner.temp }}/proxy-portable-release/yavo_rt.h
           if-no-files-found: warn
           retention-days: 14

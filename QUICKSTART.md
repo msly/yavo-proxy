@@ -22,6 +22,12 @@ sha256sum -c SHA256SUMS
 ```
 
 将文件名中的 <commit> 换成实际下载文件名。无需 sudo、安装脚本、PATH 修改或服务部署。
+普通 GNU/Linux 可分发包的 Release 使用固定 Yavo emit-c 与匹配 runtime，
+锁定 Zig 显式 x86-64 baseline target，不改变本地 native build。旧 P24
+native 包在无 AVX512 的服务器实际配置启动曾失败（仅 --help 成功不能证明兼容）；
+本包的 BUILD-INFO 记录真实 CPU/ISA 及 GLIBC 版本审计，实际目标机仍须测试。
+TLS独立包尚未据此宣称同等 CPU/GLIBC 可移植性。
+
 可执行文件已保留 0755。停止前台代理用 Ctrl-C；未实现信号驱动的优雅会话排空。
 配置启动失败退出2，运行服务错误退出1；不能自动重启或接管系统代理设置。
 

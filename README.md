@@ -6,6 +6,27 @@
 
 ## Linux x86-64 候选包（无需编译器）
 
+### 可分发普通 Linux GNU 版本的 CPU 合同
+
+早期 native CI 普通包（包括 P24 `4ce6413`）在 CI 主机的 AVX512 CPU
+上全部回环门通过，然而实测在仅有 AVX2 的 Linux x86-64 / glibc 2.36
+服务器上，`--help` 虽成功，完整规则配置启动却返回132 / Illegal instruction，
+没有 readiness 或连接。原 ELF 的确含 AVX512 指令。不能把同主机通过、
+ELF machine 或 glibc 符号版本等同于任意 x86-64 CPU 兼容。
+
+为避免要求用户更换编译器或系统依赖，普通可分发 Release 使用
+[独立可复验的构建脚本](tools/build-portable-linux.py)：固定现有 Yavo
+`emit-c app/main.yv` 的原样 C、匹配已嵌入 runtime 头、当前驱动的
+`-std=c17 -fno-strict-aliasing -O2 -s`，仅由锁定 Zig 显式选择
+`-target x86_64-linux-gnu`（当前实际预期 x86-64 baseline）。
+记录成功的实际 compiler CPU/features/target、源码/头/工具链 SHA、
+生成 C、ELF 指令审计和 glibc 符号版本；只有旧门完整通过且同一包
+独立解包再次通过才上传。项目本地 native build、native Debug 和
+原有编译器 CLI 不改变；此脚本专用于普通可分发 GNU Release，不是假称
+编译器添加了一个新目标。目标机真实程序运行仍需独立实测；该修正不
+代表每个Linux发行版、TLS依赖或TUN已兼容。
+
+
 仓库所有者获得的已测试二进制 tar.gz 可直接解包运行；源码树 QUICKSTART.md 也是随包 README.md。包外及包内 SHA256SUMS、BUILD-INFO.json 分别记录归档/二进制、源树、编译器和 Zig 身份。示例默认仅授权明确自有回环目标。本阶段没有创建 Release，也没有为 proxy 选定独立许可证；随包保留 Yavo 原许可及归属说明。
 
 ## 当前能力与边界
