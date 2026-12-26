@@ -90,6 +90,27 @@ def run(exe):
             finally:
                 child.send_signal(signal.SIGTERM); child.wait(timeout=TIMEOUT)
         assert child.returncode == -signal.SIGTERM
+    for name,mode,n in (("tun-tcp.json","--tcp-only",2),("tun-udp.json","--udp",1)):
+        sample=Path(__file__).resolve().parents[1]/"product"/name
+        # No connection to the documentation addresses. Prove that the
+        # actual sample loads and reports only its exact configured hosts.
+        with subprocess.Popen([exe,"--tun-ingress",str(sample),mode,"--report-routes"],
+                              env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as child:
+            try:
+                chunks=b""; deadline=time.monotonic()+TIMEOUT
+                while chunks.count(b"\n")<n+1:
+                    assert select.select([child.stdout],[],[],max(0,deadline-time.monotonic()))[0]
+                    block=os.read(child.stdout.fileno(),1024)
+                    assert block and len(chunks)+len(block)<=1024
+                    chunks+=block
+                records=chunks.splitlines()
+                assert len(records)==n+1 and records[0]==b"route=192.0.2.1"
+                if n==2: assert records[1]==b"route=2001:db8::1"
+                assert records[-1].startswith(b"listen=127.0.0.1:")
+                cases.append("actual bundled "+name+" route policy")
+            finally:
+                child.send_signal(signal.SIGTERM);child.wait(timeout=TIMEOUT)
+        assert child.returncode==-signal.SIGTERM
     print(json.dumps({"status":"passed","checks":len(cases),"cases":cases,"binary_sha256":hashlib.sha256(Path(exe).read_bytes()).hexdigest()}))
 if __name__ == "__main__":
     run(str(Path(sys.argv[1]).resolve()))

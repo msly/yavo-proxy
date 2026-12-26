@@ -85,14 +85,14 @@ static int command_mode(int argc,char **argv){
 static void write_policy(const char *mode,uint16_t p4,uint16_t p6){
     strcpy(policy_file,"tun-manager-policy-XXXXXX");int fd=mkstemp(policy_file);MUST(fd>=0);FILE *f=fdopen(fd,"w");MUST(f);
     if(!strcmp(mode,"tcp"))
-        MUST(fprintf(f,"{\"version\":2,\"protocol\":\"socks5\",\"listenPort\":0,\"ipv6\":true,\"targets\":[\"" V4_OK ":%u\",\"[" V6_OK "]:%u\"]}",p4,p6)>0);
+        MUST(fprintf(f,"{\"version\":2,\"protocol\":\"socks5\",\"listenPort\":0,\"timeoutMs\":10000,\"ipv6\":true,\"targets\":[\"" V4_OK ":%u\",\"[" V6_OK "]:%u\"],\"routes\":{\"" V4_OK ":%u\":\"direct\",\"[" V6_OK "]:%u\":\"direct\"}}",p4,p6,p4,p6)>0);
     else if(!strcmp(mode,"invalid"))MUST(fprintf(f,"{\"version\":1,\"protocol\":\"socks5\",\"listenPort\":0,\"timeoutMs\":10000,\"targetIp\":\"127.0.0.1\",\"targetPorts\":[%u]}",p4)>0);
     else {
         char endpoint[80];bool six=!strcmp(mode,"udp6");
         MUST(snprintf(endpoint,sizeof endpoint,six?"[%s]:%u":"%s:%u",six?V6_OK:V4_OK,(unsigned)(six?p6:p4))>0);
         MUST(fprintf(f,"{\"version\":2,\"protocol\":\"socks5\",\"listenPort\":0,\"timeoutMs\":10000,\"ipv6\":true,"
-            "\"targets\":[\"%s\"],\"udpAssociate\":true,\"udpExternal\":{\"sourceIp\":\"%s\",\"targets\":[\"%s\"]}}",
-            endpoint,six?EGRESS6:EGRESS4,endpoint)>0);
+            "\"targets\":[\"%s\"],\"routes\":{\"%s\":\"direct\"},\"udpAssociate\":true,\"udpExternal\":{\"sourceIp\":\"%s\",\"targets\":[\"%s\"]}}",
+            endpoint,endpoint,six?EGRESS6:EGRESS4,endpoint)>0);
     }
     MUST(fclose(f)==0);
 }

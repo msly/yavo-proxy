@@ -153,7 +153,7 @@ jobs:
           E="$RUNNER_TEMP/proxy-evidence"
           python3 -B tests/tun_ingress_loopback.py out/yavo-proxy | tee "$E/debug-tun-ingress.json"
           python3 -B tests/tun_ingress_loopback.py out/yavo-proxy-release | tee "$E/release-tun-ingress.json"
-          python3 -B -c 'import json,sys; d,r=[json.load(open(p)) for p in sys.argv[1:]]; assert d["status"]==r["status"]=="passed" and d["cases"]==r["cases"] and d["checks"]==r["checks"]==12' "$E/debug-tun-ingress.json" "$E/release-tun-ingress.json"
+          python3 -B -c 'import json,sys; d,r=[json.load(open(p)) for p in sys.argv[1:]]; assert d["status"]==r["status"]=="passed" and d["cases"]==r["cases"] and d["checks"]==r["checks"]==14' "$E/debug-tun-ingress.json" "$E/release-tun-ingress.json"
       - name: Verify required test inventory and binary identity
         run: |
           set -euo pipefail
