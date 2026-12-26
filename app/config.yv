@@ -155,6 +155,7 @@ fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target, named
     if named {
         keys.push("tlsName".toString())
         keys.push("tlsCa".toString())
+        keys.push("tlsCaPem".toString())
     }
     let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
         return err(issue(e.code, span.start + e.offset))
@@ -174,6 +175,26 @@ fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target, named
         return err(issue("upstream-port-conflict", portPos.start))
     }
     if named {
+        // Existing file mode is unchanged. Memory trust is explicit and
+        // never falls back to a path or system store. The outer document's
+        // 8192-byte limit remains in force.
+        if parts[5].start >= 0 {
+            if parts[4].start >= 0 { return err(issue("upstream-tls-ca-conflict", span.start)) }
+            if parts[3].start < 0 { return err(issue("upstream-tls-pair", span.start)) }
+            let n = absoluteSpan(span, parts[3])
+            let ca = absoluteSpan(span, parts[5])
+            let tlsName = try stringAt(text, n)
+            let tlsCaPem = try stringAt(text, ca)
+            if !route.validHostname(tlsName) { return err(issue("upstream-tls-name", n.start)) }
+            if tlsCaPem.len() == 0 || tlsCaPem.len() > 65280 { return err(issue("upstream-tls-pem", ca.start)) }
+            for i in 0..tlsCaPem.len() {
+                let b = tlsCaPem[i]
+                if b > 126 || (b < 32 && b != 9 && b != 10 && b != 13) {
+                    return err(issue("upstream-tls-pem", ca.start))
+                }
+            }
+            return Upstream{name: name, port: port, tlsName: tlsName, tlsCaPem: tlsCaPem}
+        }
         if (parts[3].start < 0) != (parts[4].start < 0) { return err(issue("upstream-tls-pair", span.start)) }
         if parts[3].start >= 0 {
             let n = absoluteSpan(span, parts[3])

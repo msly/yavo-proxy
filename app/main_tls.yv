@@ -183,7 +183,18 @@ struct MixedSingle: StreamHandler {
     }
 }
 
+fn readMemoryTrust(host: str, pem: str) -> Vec[byte] {
+    var encoded: Vec[byte] = [byte(host.len())]
+    for i in 0..host.len() { encoded.push(host[i]) }
+    for i in 0..pem.len() { encoded.push(pem[i]) }
+    return encoded
+}
+
 fn readTrust(host: str, path: str) -> Vec[byte] ! int {
+    if os.host() != "x86_64-linux" && os.host() != "aarch64-linux" {
+        eprintln("TLS CA file capability unavailable; configure tlsCaPem")
+        return err(2)
+    }
     // The directory capability and temporary CA bytes drop before any
     // listener is opened. Only bounded immutable encoded trust is shared.
     let root = fs.openDir(".") catch _ {
@@ -211,8 +222,12 @@ fn prepareTrust(settings: Config) -> Arc[TrustTable] ! int {
     for i in 0..settings.routing.upstreams.len() {
         let hop: &Upstream = &settings.routing.upstreams[i]
         var encoded: Vec[byte] = []
-        if hop.tlsName.len() != 0 || hop.tlsCa.len() != 0 {
-            encoded = readTrust(hop.tlsName, hop.tlsCa) catch code { return err(code) }
+        if hop.tlsName.len() != 0 || hop.tlsCa.len() != 0 || hop.tlsCaPem.len() != 0 {
+            if hop.tlsCaPem.len() != 0 {
+                encoded = readMemoryTrust(hop.tlsName, hop.tlsCaPem)
+            } else {
+                encoded = readTrust(hop.tlsName, hop.tlsCa) catch code { return err(code) }
+            }
             if !tls_transport.checkConfig(encoded) {
                 eprintln("TLS CA or identity invalid")
                 return err(2)

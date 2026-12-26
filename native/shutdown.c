@@ -1,3 +1,4 @@
+#ifdef __linux__
 /* Explicit Linux process-owner control. No async handler or global registry.
  * This native.Resource must remain on the thread that enables the mask.
  * The product enables it before starting any service worker. */
@@ -141,3 +142,12 @@ void yavo_native_proxy_shutdown_drop(void *state) {
     (void)finish(s);
     free(s);
 }
+
+#else
+/* No signal ownership on unsupported platforms. Explicit controlled mode
+ * fails at native.openResource before config/listen; ordinary mode unchanged. */
+#include <stdint.h>
+int32_t yavo_native_proxy_shutdown_open(const uint8_t *in, uint64_t n, void **out) { (void)in; (void)n; (void)out; return -61; }
+int32_t yavo_native_proxy_shutdown_apply(void *state, const uint8_t *in, uint64_t n, uint8_t *out, uint64_t cap, uint64_t *written) { (void)state; (void)in; (void)n; (void)out; (void)cap; (void)written; return -61; }
+void yavo_native_proxy_shutdown_drop(void *state) { (void)state; }
+#endif

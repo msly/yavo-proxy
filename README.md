@@ -657,3 +657,26 @@ AAAA 9、v2 UDP 9、多入口7、多出站6、防TLS降级1、规则路由5 共3
 同步运行普通和独立 TLS 两个 gate，不触发其它主仓流程。只有实际门通过才上传
 各自候选 tar.gz 及 SHA256SUMS，独立于 always 保留的编译和测试回执。不建 tag、
 Release 或部署，不接触外部代理目标。
+
+### Experimental explicit in-config TLS trust (portability candidate)
+
+For named TLS SOCKS5 outbounds, the existing `tlsName` plus `tlsCa`
+(relative fixed-directory PEM file, Linux) may instead use `tlsName` plus
+`tlsCaPem` (the exact single CA certificate PEM encoded as a JSON string,
+with escaped line breaks). The two trust inputs are mutually exclusive;
+missing or malformed trust fails before listeners or outbound traffic.
+The entire configuration retains its existing 8192-byte bound. No
+system trust discovery, path fallback, plaintext fallback or trust in
+a filename embedded in the PEM is introduced. The ordinary executable
+still rejects TLS outbounds. The mature OpenSSL adapter verifies TLS
+1.2/1.3, selected exact server DNS SAN (no CN/wildcards) and the explicitly
+trusted CA, and rejects a second PEM or trailing non-whitespace bytes.
+
+This candidate's Linux product and old file-mode behavior have local
+verification. It needs explicit trusted native C emission, a matching
+runtime header, and a separately selected compatible OpenSSL toolchain.
+Windows/macOS native build and execution are not yet verified; the
+unsupported signal controller refuses controlled modes before config or
+listen. No non-Linux graceful stop, system CA file capability or TUN is
+claimed. The ordinary Linux static distribution path and existing Linux
+file-based TLS command remain unchanged.
