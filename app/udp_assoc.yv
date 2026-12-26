@@ -1,0 +1,193 @@
+use std/{net, tcp}
+use relay
+use route
+
+// Deliberately strict IPv4-only independent UDP association per TCP session.
+// With NO AUTH, explicit source port pinning avoids first-packet capture;
+// loopback and port ownership are not client authentication.
+pub struct UdpRequest {
+    code: byte
+    port: int = 0
+}
+
+pub fn requestCode(head: []byte, address: []byte, allowed: []int) -> UdpRequest {
+    if head.len() != 4 || head[0] != 5 || head[1] != 3 || head[2] != 0 {
+        return UdpRequest{code: 1}
+    }
+    if head[3] != 1 { return UdpRequest{code: 8} }
+    if address.len() != 6 { return UdpRequest{code: 1} }
+    let source = int(address[4]) * 256 + int(address[5])
+    if address[0] != 127 || address[1] != 0 || address[2] != 0 || address[3] != 1 ||
+        source == 0 || route.selectPort(allowed, source) != 0 {
+        return UdpRequest{code: 2}
+    }
+    return UdpRequest{code: 0, port: source}
+}
+
+fn payloadLimit() -> int { return 8192 }
+fn packetLimit() -> int { return payloadLimit() + 10 }
+
+// Drop malformed, fragmented, truncated or unauthorized datagrams. Never
+// assemble a destination from untrusted address text or perform DNS.
+pub fn targetPort(wire: []byte, allowed: []int) -> int {
+    if wire.len() < 10 || wire.len() > packetLimit() || wire[0] != 0 || wire[1] != 0 ||
+        wire[2] != 0 || wire[3] != 1 || wire[4] != 127 || wire[5] != 0 ||
+        wire[6] != 0 || wire[7] != 1 { return 0 }
+    return route.selectPort(allowed, int(wire[8]) * 256 + int(wire[9]))
+}
+
+// The reply source was verified against the actual UDP sender and sent table.
+pub fn encodeResponse(source: int, data: []byte, out: inout Vec[byte]) -> bool {
+    while out.len() > 0 { let _ = out.pop() }
+    if source < 1 || source > 65535 || data.len() > payloadLimit() { return false }
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(1)
+    out.push(127)
+    out.push(0)
+    out.push(0)
+    out.push(1)
+    out.push(byte(source / 256))
+    out.push(byte(source % 256))
+    for i in 0..data.len() { out.push(data[i]) }
+    return true
+}
+
+pub struct Association {
+    private client: Endpoint
+    private front: DatagramSocket
+    private back: DatagramSocket
+    private boundPort: int
+}
+
+fn endpoint(port: int) -> Endpoint {
+    return Endpoint{ip: "127.0.0.1".toString(), port: port}
+}
+
+// Both sockets are owned by the TCP handler and close on all return paths.
+// Separate frontend and upstream sockets isolate packet direction. Reject a
+// relay binding that collides with any declared client or allowed target port.
+pub fn open(control: Stream, source: int, allowed: []int) -> Association ! tcp.Error {
+    let tcpPeer = try net.peerEndpoint(control)
+    if tcpPeer.ip != "127.0.0.1" || source < 1 || source > 65535 ||
+        route.selectPort(allowed, source) != 0 { return err(.InvalidArgument) }
+    let front = try net.bindDatagram(endpoint(0))
+    let bound = try net.datagramPort(front)
+    if bound == source || route.selectPort(allowed, bound) != 0 { return err(.InvalidArgument) }
+    let back = try net.bindDatagram(endpoint(0))
+    let upstream = try net.datagramPort(back)
+    if upstream == source || upstream == bound || route.selectPort(allowed, upstream) != 0 {
+        return err(.InvalidArgument)
+    }
+    return Association{client: endpoint(source), front: front, back: back, boundPort: bound}
+}
+
+pub fn port(association: Association) -> int { return association.boundPort }
+
+// The transport has bounded timed reads, but no readiness multiplexer. Poll
+// each direction once per loop; each call is bounded by the same deadline.
+// No extra threads or unbounded polling/queue.
+fn sliceMs(end: int) -> int ! tcp.Error {
+    let remaining = try relay.remaining(end)
+    if remaining > 5 { return 5 }
+    return remaining
+}
+
+fn controlOpen(control: Stream, scratch: inout Vec[byte], end: int) -> bool ! tcp.Error {
+    let ms = try sliceMs(end)
+    let _ = net.readInto(control, &scratch, 1, ms) catch e {
+        match e {
+            .Timeout => return true
+            _ => return err(e)
+        }
+    }
+    // EOF or any extra bytes on established UDP control terminate association.
+    return false
+}
+
+fn send(socket: DatagramSocket, peer: Endpoint, data: []byte, end: int) -> bool ! tcp.Error {
+    let ms = try sliceMs(end)
+    net.sendTo(socket, peer, data, ms) catch e {
+        match e {
+            .Timeout => return false
+            _ => return err(e)
+        }
+    }
+    return true
+}
+
+// Keep the received owner's endpoint local to the matching branch. There
+// is no need to move it out of a read-only enum pattern or clone it.
+fn forwardRequest(control: Stream, association: Association, allowed: []int, end: int,
+    controlData: inout Vec[byte], incoming: inout Vec[byte], sent: inout Vec[int]) -> bool ! tcp.Error {
+    let ms = try sliceMs(end)
+    let received = net.receiveFrom(association.front, &incoming, packetLimit(), ms) catch e {
+        match e {
+            .Timeout => return true
+            _ => return err(e)
+        }
+    }
+    match received {
+        .Truncated => {}
+        .Received(peer) => {
+            if peer.ip == association.client.ip && peer.port == association.client.port {
+                let target = targetPort(incoming, allowed)
+                if target > 0 {
+                    // Recheck after receive, before forwarding. Poll-based
+                    // closure detection is not an atomic cross-socket event.
+                    let open = try controlOpen(control, &controlData, end)
+                    if !open { return false }
+                    let delivered = try send(association.back, endpoint(target), incoming[10..incoming.len()], end)
+                    if delivered && route.selectPort(sent, target) == 0 { sent.push(target) }
+                }
+            }
+        }
+    }
+    return true
+}
+
+fn forwardResponse(control: Stream, association: Association, sent: []int, end: int,
+    controlData: inout Vec[byte], payload: inout Vec[byte], outgoing: inout Vec[byte]) -> bool ! tcp.Error {
+    let ms = try sliceMs(end)
+    let response = net.receiveFrom(association.back, &payload, payloadLimit(), ms) catch e {
+        match e {
+            .Timeout => return true
+            _ => return err(e)
+        }
+    }
+    match response {
+        .Truncated => {}
+        .Received(peer) => {
+            if peer.ip == "127.0.0.1" && route.selectPort(sent, peer.port) != 0 {
+                let open = try controlOpen(control, &controlData, end)
+                if !open { return false }
+                if encodeResponse(peer.port, payload, &outgoing) {
+                    let _ = try send(association.front, association.client, outgoing, end)
+                }
+            }
+        }
+    }
+    return true
+}
+
+pub fn run(control: Stream, association: Association, allowed: []int, end: int) -> () ! tcp.Error {
+    var controlData: Vec[byte] = []
+    controlData.reserve(1)
+    var incoming: Vec[byte] = []
+    incoming.reserve(packetLimit() + 1)
+    var payload: Vec[byte] = []
+    payload.reserve(payloadLimit() + 1)
+    var outgoing: Vec[byte] = []
+    outgoing.reserve(packetLimit())
+    var sent: Vec[int] = []
+    sent.reserve(allowed.len())
+    loop {
+        let live = try controlOpen(control, &controlData, end)
+        if !live { return }
+        let requestLive = try forwardRequest(control, association, allowed, end, &controlData, &incoming, &sent)
+        if !requestLive { return }
+        let responseLive = try forwardResponse(control, association, sent, end, &controlData, &payload, &outgoing)
+        if !responseLive { return }
+    }
+}

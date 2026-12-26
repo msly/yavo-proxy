@@ -2,6 +2,6 @@
   "version": 1,
   "appRoot": "app",
   "entries": [{"name": "proxy", "path": "main.yv"}],
-  "tests": [{"path": "protocol_test.yv"}, {"path": "socks5_test.yv"}, {"path": "config_test.yv"}, {"path": "relay_test.yv"}],
+  "tests": [{"path": "protocol_test.yv"}, {"path": "socks5_test.yv"}, {"path": "config_test.yv"}, {"path": "relay_test.yv"}, {"path": "udp_assoc_test.yv"}],
   "deps": []
 }

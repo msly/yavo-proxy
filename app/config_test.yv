@@ -18,7 +18,7 @@ fn main() {
         assert(false)
         return
     }
-    assert(parsed.socks && parsed.listenPort == 0 && parsed.timeoutMs == 60000 && parsed.maxDispatchMs == 0)
+    assert(parsed.socks && parsed.listenPort == 0 && parsed.timeoutMs == 60000 && parsed.maxDispatchMs == 0 && !parsed.udpAssociate)
     assert(parsed.targetPorts.len() == 2 && parsed.targetPorts[0] == 6281 && parsed.targetPorts[1] == 65535)
     assert(route.selectPort(parsed.targetPorts, 6281) == 6281)
     assert(route.selectPort(parsed.targetPorts, 65535) == 65535)
@@ -70,5 +70,12 @@ fn main() {
     assert(rejected(format("${prefix}60001}"), "integer-range"))
     assert(rejected(format("${prefix}\"1\"}"), "integer-range"))
     assert(rejected(format("${prefix}1,\"maxDispatchMs\":2}"), "duplicate-key"))
-    println("config: 30 selection and validation checks plus opt-in dispatch checks passed")
+    let udpConfig = config.parse("{\"version\":1,\"protocol\":\"socks5\",\"listenPort\":0,\"timeoutMs\":1000,\"targetIp\":\"127.0.0.1\",\"targetPorts\":[6281],\"udpAssociate\":true}") catch _ {
+        assert(false)
+        return
+    }
+    assert(udpConfig.udpAssociate && udpConfig.socks)
+    assert(rejected("{\"version\":1,\"protocol\":\"http\",\"listenPort\":0,\"timeoutMs\":1000,\"targetIp\":\"127.0.0.1\",\"targetPorts\":[6281],\"udpAssociate\":true}", "udp-protocol"))
+    assert(rejected("{\"version\":1,\"protocol\":\"socks5\",\"listenPort\":0,\"timeoutMs\":1000,\"targetIp\":\"127.0.0.1\",\"targetPorts\":[6281],\"udpAssociate\":1}", "expected-bool"))
+    println("config: original selection/validation, dispatch and UDP opt-in checks passed")
 }

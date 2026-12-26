@@ -7,6 +7,7 @@ pub struct Config {
     timeoutMs: int
     socks: bool
     maxDispatchMs: int = 0
+    udpAssociate: bool = false
 }
 
 pub struct ConfigError {
@@ -68,12 +69,12 @@ fn targetPorts(text: str, span: JsonSpan, listen: int) -> Vec[int] ! ConfigError
     return ports
 }
 
-// The original six fields are required; the dispatch age is opt-in. There is no implicit configuration discovery,
+// The original six fields are required; dispatch age and UDP are opt-in. No implicit configuration discovery,
 // schema fallback, host lookup, or merging with the legacy CLI.
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString()]
     let slots = json.selectObjectStrict(text, keys, 2) catch e { return err(issue(e.code, e.offset)) }
     for i in 0..6 {
         if slots[i].start < 0 { return err(issue("missing-key", 0)) }
@@ -91,7 +92,18 @@ pub fn parse(text: str) -> Config ! ConfigError {
     if slots[6].start >= 0 {
         dispatch = try numberAt(text, slots[6].start, slots[6].end, 1, 60000)
     }
-    return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch}
+    var udp = false
+    if slots[7].start >= 0 {
+        let span = slots[7]
+        let spelling = text[span.start..span.end]
+        if spelling == "true" {
+            udp = true
+        } else if spelling != "false" {
+            return err(issue("expected-bool", span.start))
+        }
+        if udp && protocol != "socks5" { return err(issue("udp-protocol", span.start)) }
+    }
+    return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch, udpAssociate: udp}
 }
 
 // Exactly one explicitly selected regular input. Read at most 8192+1 bytes

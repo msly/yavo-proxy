@@ -1,0 +1,66 @@
+use udp_assoc
+
+fn main() {
+    let allowed: Vec[int] = [6281, 6282]
+    let head: Vec[byte] = [5, 3, 0, 1]
+    let source: Vec[byte] = [127, 0, 0, 1, 47, 1]
+    let unknown: Vec[byte] = [0, 0, 0, 0, 0, 0]
+    let zeroPort: Vec[byte] = [127, 0, 0, 1, 0, 0]
+    let other: Vec[byte] = [127, 0, 0, 2, 47, 1]
+    let collision: Vec[byte] = [127, 0, 0, 1, 24, 137]
+    let short: Vec[byte] = [127, 0, 0, 1, 47]
+    let badHead: Vec[byte] = [5, 3, 1, 1]
+    let ipv6Head: Vec[byte] = [5, 3, 0, 4]
+    let domainHead: Vec[byte] = [5, 3, 0, 3]
+    let accepted = udp_assoc.requestCode(head, source, allowed)
+    assert(accepted.code == 0 && accepted.port == 12033)
+    assert(udp_assoc.requestCode(head, unknown, allowed).code == 2)
+    assert(udp_assoc.requestCode(head, zeroPort, allowed).code == 2)
+    assert(udp_assoc.requestCode(head, other, allowed).code == 2)
+    assert(udp_assoc.requestCode(head, collision, allowed).code == 2)
+    assert(udp_assoc.requestCode(head, short, allowed).code == 1)
+    assert(udp_assoc.requestCode(badHead, source, allowed).code == 1)
+    assert(udp_assoc.requestCode(ipv6Head, source, allowed).code == 8)
+    assert(udp_assoc.requestCode(domainHead, source, allowed).code == 8)
+
+    var wire: Vec[byte] = [0, 0, 0, 1, 127, 0, 0, 1, 24, 137]
+    assert(udp_assoc.targetPort(wire, allowed) == 6281)
+    wire.push(0)
+    wire.push(255)
+    assert(udp_assoc.targetPort(wire, allowed) == 6281)
+    wire[0] = 1
+    assert(udp_assoc.targetPort(wire, allowed) == 0)
+    wire[0] = 0
+    wire[1] = 1
+    assert(udp_assoc.targetPort(wire, allowed) == 0)
+    wire[1] = 0
+    wire[2] = 1
+    assert(udp_assoc.targetPort(wire, allowed) == 0)
+    wire[2] = 0
+    wire[3] = 3
+    assert(udp_assoc.targetPort(wire, allowed) == 0)
+    wire[3] = 1
+    wire[7] = 2
+    assert(udp_assoc.targetPort(wire, allowed) == 0)
+    wire[7] = 1
+    wire[9] = 139
+    assert(udp_assoc.targetPort(wire, allowed) == 0)
+    wire[9] = 137
+    assert(udp_assoc.targetPort(wire[0..9], allowed) == 0)
+    while wire.len() < 8202 { wire.push(42) }
+    assert(udp_assoc.targetPort(wire, allowed) == 6281)
+    wire.push(0)
+    assert(udp_assoc.targetPort(wire, allowed) == 0)
+
+    var out: Vec[byte] = []
+    let empty: Vec[byte] = []
+    let data: Vec[byte] = [0, 255, 3]
+    assert(udp_assoc.encodeResponse(6282, empty, &out))
+    assert(out.len() == 10 && out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 1)
+    assert(out[4] == 127 && out[5] == 0 && out[6] == 0 && out[7] == 1 && out[8] == 24 && out[9] == 138)
+    assert(udp_assoc.encodeResponse(6281, data, &out))
+    assert(out.len() == 13 && out[9] == 137 && out[10] == 0 && out[11] == 255 && out[12] == 3)
+    assert(!udp_assoc.encodeResponse(0, data, &out) && out.len() == 0)
+    assert(!udp_assoc.encodeResponse(6281, wire, &out) && out.len() == 0)
+    println("udp_assoc: request, bounded datagram and exact binary response checks passed")
+}

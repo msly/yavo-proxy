@@ -1,6 +1,7 @@
 use std/{iter, net, strings, tcp}
 use relay
 use route
+use udp_assoc
 
 // Only method 0, no authentication. The caller limits the listener to IPv4
 // loopback and compares every request against an operator-selected endpoint.
@@ -91,7 +92,7 @@ fn fail(client: Stream, code: byte) {
     let _ = net.write(client, msg, 100)
 }
 
-pub fn serveOne(client: Stream, allowed: []int, end: int) {
+pub fn serveOne(client: Stream, allowed: []int, end: int, udpEnabled: bool) {
     let greeting = readExact(client, 2, end) catch _ { return }
     if greeting[0] != 5 { return }
     let methods = readExact(client, int(greeting[1]), end) catch _ { return }
@@ -111,6 +112,30 @@ pub fn serveOne(client: Stream, allowed: []int, end: int) {
     }
     let address = readAddress(client, head[3], end) catch _ {
         fail(client, 1)
+        return
+    }
+    if udpEnabled && head[1] == 3 {
+        let udp = udp_assoc.requestCode(head, address, allowed)
+        if udp.code != 0 {
+            fail(client, udp.code)
+            return
+        }
+        let association = udp_assoc.open(client, udp.port, allowed) catch _ {
+            fail(client, 1)
+            return
+        }
+        let response = boundReply("127.0.0.1", udp_assoc.port(association)) catch _ {
+            fail(client, 1)
+            return
+        }
+        let replyMs = relay.remaining(end) catch _ {
+            fail(client, 1)
+            return
+        }
+        net.write(client, response, replyMs) catch _ { return }
+        // The two owned UDP sockets live only for this control session.
+        // After success this path never writes a second SOCKS TCP response.
+        let _ = udp_assoc.run(client, association, allowed, end)
         return
     }
     let decision = requestCode(head, address, allowed)

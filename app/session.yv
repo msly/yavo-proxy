@@ -97,7 +97,7 @@ pub struct Handler: StreamHandler {
     fn handle(self, stream: Stream) -> ServeAction {
         let end = tcp.nowMs() + self.settings.timeoutMs
         if self.settings.socks {
-            socks5.serveOne(stream, self.settings.targetPorts, end)
+            socks5.serveOne(stream, self.settings.targetPorts, end, self.settings.udpAssociate)
         } else {
             serveOne(stream, self.settings.targetPorts, end)
         }
