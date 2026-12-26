@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: msly/yavo
-          ref: 143e21a8631a1fb69e1b020aa55ac1a014a920b3
+          ref: 7e9a4fb86efb61d7fb6811828194ffc446a5a0c9
           path: .ci-yavo
           persist-credentials: false
       - name: Actual native seed, 19 file-mode tests, Debug and Release native network cases, clean package replay

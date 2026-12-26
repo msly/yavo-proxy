@@ -22,8 +22,8 @@ import time
 import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
-PIN='143e21a8631a1fb69e1b020aa55ac1a014a920b3'
-TREE='2349ab0245b95f2de2b0abcd6b58998f779ecf1c'
+PIN='7e9a4fb86efb61d7fb6811828194ffc446a5a0c9'
+TREE='7f77201a141a89456c8147b560cf372330abe573'
 CASE_SHA='7f3034ffbe1d181ee438bd48e94b50086608c2c1fa8d9591a845a65f914ffd3e'
 TESTS=sorted('protocol socks5 config relay udp_assoc routes session_policy host_alias http_forward dns endpoint auth ip6 dns6 udp_v2 inbounds outbounds route_rules udp_external'.split())
 TESTS=sorted(x+'_test.yv' for x in TESTS)
