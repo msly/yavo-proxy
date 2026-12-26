@@ -74,3 +74,13 @@ not daemonize. It does not modify egress or host interfaces. The manager,
 manual launcher, ordinary executable and mature helper can be composed
 into one checked product archive only after actual native fixture passes;
 see product/README.md and tools/package-linux-product.py.
+
+## Optional TLS TCP mode
+
+Both entries accept `--tls-tcp` only when the exact tested static TLS
+sibling is present. The launcher never falls back to the ordinary binary.
+The TLS sibling validates the same single loopback SOCKS5 ingress and
+exact targets, explicitly refuses UDP, and checks configured CA/SAN before
+readiness. `--tls-tcp` is a distinct mode, not an additional flag on `--udp`.
+TLS child cleanup uses a finite 15-second grace, then reports failure if
+forced cleanup is needed. It does not claim bounded uninterruptible I/O.

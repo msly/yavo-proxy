@@ -1,0 +1,32 @@
+// Shared explicit TUN ingress contract; the caller uses this same parsed
+// configuration to bind. No new target, route, trust or UDP is authorized.
+use std/io
+use config
+use route
+use auth
+
+pub fn allowed(settings: Config, udp: bool, report: bool) -> bool {
+    if !settings.socks || settings.listenV6 || settings.inbounds.len() != 0 ||
+        auth.enabled(settings.credentials) || settings.httpForward || settings.udpAssociate != udp ||
+        (udp && (settings.routing.udpExternalSource.len() == 0 || settings.routing.udpTargets.len() == 0)) {
+        eprintln("TUN ingress requires a single IPv4 loopback SOCKS5 listener, no ingress auth, and matching explicit UDP policy")
+        return false
+    }
+    if report {
+        if settings.routing.targets.len() < 1 || settings.routing.targets.len() > 16 { return false }
+        for target in settings.routing.targets {
+            if !route.isExternal(target) {
+                eprintln("guest routes require explicit nonloopback numeric targets")
+                return false
+            }
+        }
+    }
+    return true
+}
+
+pub fn writeRoutes(routing: RoutePlan) -> bool {
+    for target in routing.targets {
+        io.writeAll(format("route=${route.addressText(target)}\\n")) catch _ { return false }
+    }
+    return true
+}

@@ -32,8 +32,8 @@ def regular(path, limit=8 * 1024 * 1024):
     require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= limit, f"bad input: {path.name}")
     return path.read_bytes()
 
-def checked_archive(path, expected, root):
-    raw = regular(path)
+def checked_archive(path, expected, root, archive_limit=8*1024*1024, member_limit=4*1024*1024, total_limit=16*1024*1024):
+    raw = regular(path, archive_limit)
     require(HEX.fullmatch(expected) and sha(raw) == expected, f"{path.name}: archive SHA256 mismatch")
     files, seen = {}, set()
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as f:
@@ -46,9 +46,9 @@ def checked_archive(path, expected, root):
             require(len(seen) <= 256, "too many archive members")
             if member.isdir():
                 continue
-            require(member.isfile() and name != root and 0 <= member.size <= 4 * 1024 * 1024, "unexpected archive member type/size")
+            require(member.isfile() and name != root and 0 <= member.size <= member_limit, "unexpected archive member type/size")
             total += member.size
-            require(total <= 16 * 1024 * 1024, "expanded archive exceeds bound")
+            require(total <= total_limit, "expanded archive exceeds bound")
             data = f.extractfile(member).read()
             require(len(data) == member.size, "short archive member")
             files[name[len(root)+1:]] = (data, stat.S_IMODE(member.mode))
@@ -114,7 +114,50 @@ def build(a):
             records["namespace_manager"]["checks"] == 8 and
             records["namespace_manager"]["actual_user_namespace_runner"] is True,
             "required real native manager / launcher gate not passed")
+    tls_files = {}
+    tls_info = {}
+    if a.tls is not None:
+        require(a.tls_sha is not None and a.native_tls_receipt is not None,"TLS requires actual archive and native receipt")
+        tls=checked_archive(a.tls,a.tls_sha,"yavo-proxy-tls-portable",16*1024*1024,16*1024*1024,32*1024*1024)
+        expected_lock=regular(ROOT/"native/tls-portable-lock.json")
+        require(tls["tls-portable-lock.json"][0]==expected_lock,"TLS source lock differs")
+        lock=json.loads(expected_lock);build=json_member(tls,"portable-tls-build.json");gate=json_member(tls,"portable-tls-gate.json")
+        data,mode=tls["yavo-proxy-tls"];h=sha(data)
+        require(mode & 0o111 and not mode & 0o6022 and data[:6]==b"\x7fELF\x02\x01" and int.from_bytes(data[18:20],"little")==62,"TLS executable type or mode")
+        require(build["status"]=="built" and build["application_commit"]==a.app_commit and build["binary_sha256"]==h and build["binary_bytes"]==len(data)
+                and build["compiler_commit"]==lock["compiler_commit"] and build["zig_sha256"]==ZIG and build["static_musl"] is True
+                and build["openssl_version"]==lock["openssl_version"] and build["source_lock_sha256"]==sha(expected_lock)
+                and build["signature"]["source_sha256"]==lock["openssl_sha256"] and build["signature"]["primary_signing_fingerprint"]==lock["primary_signing_fingerprint"]
+                and build["license_sha256"]==sha(tls["LICENSE-OPENSSL.txt"][0]) and not build["isa_scan"]["forbidden_hits"]
+                and build["initial_actual_cpu_probe"] and build["actual_cpu"],"incorrect portable TLS provenance")
+        require(gate["status"]=="passed" and gate["checks"]==34 and gate["application_commit"]==a.app_commit and gate["binary_sha256"]==h,
+                "legacy portable TLS gate not passed")
+        extra=json_member(tls,"tls-tun-ingress.json")
+        require(extra["status"]=="passed" and extra["checks"]==7 and extra["binary_sha256"]==h and len(set(extra["cases"]))==7,
+                "dedicated TLS ingress gate not passed")
+        require("INTERP" not in tls["elf.stdout"][0].decode("ascii") and "(NEEDED)" not in tls["elf.stdout"][0].decode("ascii")
+                and "GLIBC_" not in tls["elf.stdout"][0].decode("ascii"),"TLS ELF is not static")
+        evidence=regular(a.native_tls_receipt,256*1024);native=json.loads(evidence)
+        identities["yavo-proxy-tls"]=h
+        require(native["application_commit"]==a.app_commit and native["tls_archive_sha256"]==a.tls_sha and native["binaries"]==identities,
+                "native TLS receipt does not identify every exact packaged binary")
+        n,t=native["native_tls"],native["native_tun_tls"]
+        require(n["status"]==t["status"]=="passed" and n["checks"]==t["checks"]==5 and n["binary_sha256"]==t["binary_sha256"]==h
+                and t["binaries"]==identities and [q["label"] for q in n["results"]]==["tls12","tls13","wrong-ca","wrong-san","recovery"]
+                and [q["label"] for q in t["results"]]==["tun-tls12","tun-tls13","tun-wrong-ca","tun-wrong-san","tun-udp-rejected"]
+                and all(t["results"][i]["actual_tun"] for i in range(4)) and all(t["results"][i]["verified"] for i in range(2))
+                and all(t["results"][i]["no_fallback"] is True for i in (2,3)) and t["results"][4]["before_trust_or_dial"] is True,
+                "native independent TLS and actual TUN-TLS gates not passed")
+        bins["yavo-proxy-tls"]=(data,mode)
+        for name,(contents,_) in tls.items():
+            if name!="yavo-proxy-tls":tls_files["portable-tls/"+name]=(contents,0o644)
+        tls_files["native-tls-verification.json"]=(evidence,0o644)
+        tls_info={"portable_tls_archive_sha256":a.tls_sha,"portable_tls_compiler_commit":lock["compiler_commit"],"native_tls_receipt_sha256":sha(evidence),
+                  "portable_tls_scope":"explicit TLS SOCKS upstream; dedicated TUN TCP only; ordinary TUN UDP unchanged"}
+    else:require(a.tls_sha is None and a.native_tls_receipt is None,"incomplete optional TLS inputs")
     files = {"bin/"+name:(data,0o755) for name,(data,_) in bins.items()}
+    files.update(tls_files)
+    if a.tls is not None:files["tun-tls-tcp.json"]=(regular(ROOT/"product/tun-tls-tcp.json"),0o644)
     for name in ordinary:
         if name != "yavo-proxy":
             files["ordinary/"+name] = (ordinary[name][0], 0o644)
@@ -135,7 +178,7 @@ def build(a):
         "binaries":identities,"component_archives":{"ordinary":a.ordinary_sha,"helper":a.helper_sha,"launcher":a.launcher_sha},
         "native_receipt_sha256":sha(evidence_bytes),
         "license_note":"Retains actual Yavo, Hev, lwIP, yaml, task-system, Zig and musl notices; independent proxy license not assigned.",
-        "scope":"explicit preconfigured or private command guest TUN; no system routing, native TLS package is separate"},
+        "scope": "explicit preconfigured or private command guest TUN; no system routing", **tls_info},
         sort_keys=True,indent=2).encode()+b"\n",0o644)
     require(all(path_ok(x) for x in files), "unsafe output name")
     files["MANIFEST.sha256"]=("".join(f"{sha(files[x][0])}  {x}\n" for x in sorted(files)).encode(),0o644)
@@ -145,11 +188,12 @@ def build(a):
             with tarfile.open(fileobj=gz,mode="w|") as t:
                 for name in sorted(files):
                     data,mode=files[name];add(t,"yavo-proxy-linux/"+name,data,mode)
-    print(json.dumps({"status":"assembled","application_commit":a.app_commit,"archive_sha256":sha(regular(a.output)),"bytes":a.output.stat().st_size,
+    print(json.dumps({"status":"assembled","application_commit":a.app_commit,"archive_sha256":sha(regular(a.output,32*1024*1024)),"bytes":a.output.stat().st_size,
                       "manifest_sha256":sha(files["MANIFEST.sha256"][0]),"binaries":identities},sort_keys=True))
 
 if __name__ == "__main__":
     p=argparse.ArgumentParser()
     for name in ("ordinary","helper","launcher","native-receipt","output"): p.add_argument("--"+name,type=Path,required=True)
     for name in ("ordinary-sha","helper-sha","launcher-sha","app-commit"):p.add_argument("--"+name,required=True)
+    p.add_argument("--tls",type=Path);p.add_argument("--tls-sha");p.add_argument("--native-tls-receipt",type=Path)
     build(p.parse_args())

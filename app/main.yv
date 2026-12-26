@@ -1,10 +1,11 @@
-use std/{args, io, os}
+use std/{args, os}
 use session
 use config
 use route
 use auth
 use startup
 use multi_startup
+use tun_ingress
 
 fn run() -> int {
     let argv = os.args()
@@ -70,21 +71,7 @@ fn run() -> int {
 
 // The very same parsed configuration is used for the actual listener.
 fn serveTunIngress(settings: sink Config, udp: bool, report: bool) -> int {
-    if !settings.socks || settings.listenV6 || settings.inbounds.len() != 0 ||
-        auth.enabled(settings.credentials) || settings.httpForward || settings.udpAssociate != udp ||
-        (udp && (settings.routing.udpExternalSource.len() == 0 || settings.routing.udpTargets.len() == 0)) {
-        eprintln("TUN ingress requires a single IPv4 loopback SOCKS5 listener, no ingress auth, and matching explicit UDP policy")
-        return 2
-    }
-    if report {
-        if settings.routing.targets.len() < 1 || settings.routing.targets.len() > 16 { return 2 }
-        for target in settings.routing.targets {
-            if !route.isExternal(target) {
-                eprintln("guest routes require explicit nonloopback numeric targets")
-                return 2
-            }
-        }
-    }
+    if !tun_ingress.allowed(settings, udp, report) { return 2 }
     return serveWithRoutes(settings, report)
 }
 
@@ -97,11 +84,7 @@ fn serveWithRoutes(settings: sink Config, report: bool) -> int {
     }
     if settings.inbounds.len() != 0 { return multi_startup.serve(settings) }
     let ready = startup.prepare(settings) catch code { return code }
-    if report {
-        for target in settings.routing.targets {
-            io.writeAll(format("route=${route.addressText(target)}\n")) catch _ { return 1 }
-        }
-    }
+    if report && !tun_ingress.writeRoutes(settings.routing) { return 1 }
     let handler = Handler{settings: settings}
     return startup.serve(ready, handler)
 }

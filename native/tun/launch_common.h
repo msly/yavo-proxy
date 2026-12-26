@@ -1,7 +1,7 @@
 /* Internal foreground-launch helpers, shared only by the two Linux executables. */
 #ifndef YV_TUN_LAUNCH_COMMON
 #define YV_TUN_LAUNCH_COMMON
-enum { TUN = 3, START_MS = 5000, STOP_MS = 3000, ROUTE_CAP = 16, REPORT_CAP = 1024 };
+enum { TUN = 3, START_MS = 5000, STOP_MS = 3000, TLS_STOP_MS = 15000, ROUTE_CAP = 16, REPORT_CAP = 1024 };
 typedef struct { unsigned count; char lines[ROUTE_CAP][INET6_ADDRSTRLEN]; } Routes;
 typedef struct { pid_t pid; int status; } Child;
 

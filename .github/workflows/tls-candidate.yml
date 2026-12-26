@@ -2,7 +2,7 @@ name: TLS upstream candidate (opt-in Linux)
 
 on:
   push:
-    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p28-udp-external-staging, proxy-p30-tls-portable-staging]
+    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p28-udp-external-staging, proxy-p30-tls-portable-staging, proxy-p31-linux-combined-staging]
   workflow_dispatch:
 
 permissions:
@@ -198,6 +198,21 @@ jobs:
             --build "$RUNNER_TEMP/tls-build/build-receipt.json" \
             --sanitizer "$RUNNER_TEMP/tls-san/sanitize-receipt.json" \
             | tee "$RUNNER_TEMP/tls-evidence/complete-gate.json"
+      - name: Explicit controlled TLS TUN ingress (separate new gate, no host TUN)
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/tls-evidence"
+          python3 -B tests/tls_tun_ingress_loopback.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" | tee "$E/tun-tls-release.json"
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            python3 -B tests/tls_tun_ingress_loopback.py "$RUNNER_TEMP/tls-san/proxy-tls-san" | tee "$E/tun-tls-san.json"
+          python3 -B - "$E" <<'PYCODE'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1]); d,r=[json.loads((p/n).read_text()) for n in ("tun-tls-release.json","tun-tls-san.json")]
+          assert d["status"]==r["status"]=="passed" and d["checks"]==r["checks"]==7 and d["cases"]==r["cases"]
+          assert d["binary_sha256"]==json.loads((p/"release.json").read_text())["binary_sha256"]
+          assert r["binary_sha256"]==json.loads((p/"san.json").read_text())["binary_sha256"]
+          PYCODE
       - name: Package the same actual tested TLS binary and verify fresh extraction
         run: |
           set -euo pipefail

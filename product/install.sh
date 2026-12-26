@@ -36,6 +36,9 @@ verify_release(){
     for path in bin/yavo-proxy bin/yavo-proxy-tun bin/yavo-proxy-tun-launch bin/yavo-proxy-tun-manager bin/yavo-proxy-tun-run install.sh; do
         [[ -f $directory/$path && $(stat -c %a -- "$directory/$path") == 755 ]] || return 1
     done
+    if [[ -e $directory/bin/yavo-proxy-tls ]]; then
+        [[ -f $directory/bin/yavo-proxy-tls && $(stat -c %a -- "$directory/bin/yavo-proxy-tls") == 755 ]] || return 1
+    fi
     actual=$(sha256sum "$directory/MANIFEST.sha256"); actual=${actual%% *}
     [[ -z $expected || $actual == "$expected" ]] || return 1
     printf '%s\n' "$actual"

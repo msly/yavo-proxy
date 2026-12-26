@@ -212,9 +212,9 @@ static bool one_id_map(const char *path){
     return ok;
 }
 int main(int argc,char **argv){
-    if(argc==2&&!strcmp(argv[1],"--help")){puts("usage: yavo-proxy-tun-run --config FILE --tcp-only|--udp -- /absolute/command [args...]");return 0;}
+    if(argc==2&&!strcmp(argv[1],"--help")){puts("usage: yavo-proxy-tun-run --config FILE --tcp-only|--udp|--tls-tcp -- /absolute/command [args...]");return 0;}
     if(argc<6||strcmp(argv[1],"--config")||!argv[2][0]||argv[2][0]=='-'||
-       (strcmp(argv[3],"--tcp-only")&&strcmp(argv[3],"--udp"))||strcmp(argv[4],"--")||argv[5][0]!='/'){
+       (strcmp(argv[3],"--tcp-only")&&strcmp(argv[3],"--udp")&&strcmp(argv[3],"--tls-tcp"))||strcmp(argv[4],"--")||argv[5][0]!='/'){
         fputs("explicit config, mode and absolute guest command required\n",stderr);return 2;
     }
     if(geteuid()!=0||!one_id_map("/proc/self/uid_map")||!one_id_map("/proc/self/gid_map")){
@@ -259,7 +259,8 @@ done:
     /* Only our direct guest command and our own launcher are signaled. A
      * caller-supplied daemon must not escape supervision. */
     if(!stop(&g,false)&&rc==0)rc=1;
-    if(!stop_with_grace(&l,true,2*STOP_MS+1000)&&rc==0)rc=1;
+    int launcher_grace=STOP_MS+(!strcmp(argv[3],"--tls-tcp")?TLS_STOP_MS:STOP_MS)+1000;
+    if(!stop_with_grace(&l,true,launcher_grace)&&rc==0)rc=1;
     close(sigfd);
     if(rc==1)fputs("private TUN namespace startup or supervision failed\n",stderr);
     return rc;

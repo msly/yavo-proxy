@@ -80,17 +80,45 @@ launcher and child. The launcher stops the helper first, then its proxy.
 A failed child cleanup is a failure; Linux uninterruptible kernel I/O
 cannot be guaranteed a hard upper bound.
 
+## Optional portable TLS upstream and TUN TCP mode
+
+If the checked combined package contains `bin/yavo-proxy-tls`, its static
+OpenSSL-backed explicit TLS upstream is available without distribution
+OpenSSL. The ordinary executable remains unchanged; HTTPS passthrough is
+not TLS termination. See `portable-tls/README.md`, source lock, notices,
+actual build and verification receipts. Configure a genuine trusted TLS
+SOCKS upstream, expected server DNS name and its CA file. CA paths must be relative to the trusted working directory at launch,
+within that directory without symlink traversal (the existing bounded
+`fs.readDirBytes` contract).
+The sample `tun-tls-tcp.json` uses documentation addresses and an illustrative
+upstream; edit it to your own explicitly authorized endpoints and CA, not
+an arbitrary wildcard. No private CA key is needed or included in the package.
+
+For explicit isolated guest TCP through that TLS upstream:
+
+    yavo-proxy-tun-run --config /absolute/tun-tls-tcp.json --tls-tcp -- /absolute/client arg
+
+Or supply the same explicit mode to the trusted-manager FD3 launcher.
+`--tls-tcp` chooses only the fixed sibling `yavo-proxy-tls`; absence/failure
+of that binary or its CA/SAN checks is a failure, with no downgrade to a clear
+proxy. The dedicated TUN TLS entry requires the same single loopback SOCKS
+listener, explicit target/route list, no ingress credentials or multiple
+inbounds, and no UDP policy. `--udp` remains the existing *ordinary* TUN UDP
+entry; it cannot be combined with TLS TUN. No automatic host routes, DNS,
+privilege changes, or global interception are introduced. TLS stop has an
+explicit finite 15-second owned-child grace, not a kernel hard bound.
+
 ## Scope
 
 See ordinary/README.md and ordinary/REFERENCE.md for the ordinary
-proxy configuration. Native TLS-wrapped upstream is a separate entry/
-package with different OpenSSL linkage. HTTPS passthrough does not
-mean TLS termination. This package does not configure all-host transparent
+proxy configuration. Native TLS-wrapped upstream is a separate executable, included only when
+its exact portable and real TUN-TLS native gates passed. HTTPS passthrough
+does not mean TLS termination. This package does not configure all-host transparent
 routing, TUN policy routing/exclusions, unsupported sing-box protocols,
 system DNS, Windows/macOS TUN, or public relay. There is no automatic
 firewall, administrator service or default route installation.
 
 BUILD-INFO.json, native-verification.json, ordinary/, mature-helper/
-and launcher/ record exact tested component identity, actual native
+and launcher/ (and portable-tls/ when included) record exact tested component identity, actual native
 results and dependency source/licenses. SHA256 is an integrity check,
 not an independent code-signing claim.

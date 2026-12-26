@@ -16,7 +16,29 @@ The static portable release test is separate from the existing glibc
 ASan/UBSan application-and-shim tests; no claim is made that static
 musl or the foreign mature library was sanitizer-instrumented.
 
-This is a tested candidate, not a formal public release or a general TUN
-TLS entry. See the ordinary proxy product documentation for TUN isolation
-and exact target authorization. Actual tests on a separate older Linux
-machine are required before calling that compatibility demonstrated.
+This is an explicit candidate, not a formal public release. When packaged
+with the exact separately tested launcher, the dedicated `--tls-tcp` mode
+selects this TLS sibling for isolated TUN TCP only; it rejects every UDP
+policy and does not modify host routes. See the combined product README for
+actual native verification identities and exact target authorization. Native
+compatibility claims require accompanying actual older Linux receipts.
+
+## First portable source build and independent native verification
+
+The exact static product source `f01a3ead803581a133719638e933b00b03a9ad06`
+passed [34 static release cases](https://github.com/msly/yavo-proxy/actions/runs/51975408702)
+and the [independent previous glibc TLS gate](https://github.com/msly/yavo-proxy/actions/runs/51975408726)
+(33 each Release and application/shim ASan/UBSan). The static executable
+SHA256 was `9de9975b6301acdc8d6bc976280540032909327eef32fc124e6c1ed8eb131810`.
+The actual separate Linux 6.1/glibc 2.36 machine using stock OpenSSL 3.0.20
+passed five native private-namespace cases: TLS1.2, TLS1.3, wrong CA, wrong
+SAN, and recovery, 24 FD per proxy process. Three valid connections
+transferred exactly 10,240/10,310 bytes and observed close_notify; invalid
+trust never decrypted SOCKS or dialed the origin. The original witness
+returned an integer-range error before listening because Perl sockport
+returned a JSON string. The independent witness replay changed only that
+port field to `0+$port`, and the same official binary passed; this version
+includes that fixture correction. No product JSON contract was relaxed.
+The first original failure and corrected raw receipts are preserved
+separately. This does not assert that every Linux distribution or ISA is
+supported.

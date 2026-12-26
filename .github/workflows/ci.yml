@@ -2,7 +2,7 @@ name: Proxy Linux CI
 
 on:
   push:
-    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p25-portable-staging, proxy-p28-udp-external-staging, proxy-p29-product-staging]
+    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p25-portable-staging, proxy-p28-udp-external-staging, proxy-p29-product-staging, proxy-p31-linux-combined-staging]
   pull_request:
     branches: [main]
 

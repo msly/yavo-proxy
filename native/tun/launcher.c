@@ -145,19 +145,20 @@ static int monitor(int fd,int sigfd,Child *helper,Child *proxy){
 }
 int main(int argc,char **argv){
     if(argc==2&&!strcmp(argv[1],"--help")){
-        puts("usage: yavo-proxy-tun-launch --tun-fd3 --config FILE --tcp-only|--udp");return 0;
+        puts("usage: yavo-proxy-tun-launch --tun-fd3 --config FILE --tcp-only|--udp|--tls-tcp");return 0;
     }
     bool report=argc==6&&!strcmp(argv[5],"--report-routes");
+    bool tls=argc>=5&&!strcmp(argv[4],"--tls-tcp");
     if((argc!=5&&!report)||strcmp(argv[1],"--tun-fd3")||strcmp(argv[2],"--config")||!argv[3][0]||argv[3][0]=='-'||
-       (strcmp(argv[4],"--tcp-only")&&strcmp(argv[4],"--udp"))){
-        fputs("usage: yavo-proxy-tun-launch --tun-fd3 --config FILE --tcp-only|--udp\n",stderr);return 2;
+       (strcmp(argv[4],"--tcp-only")&&strcmp(argv[4],"--udp")&&!tls)){
+        fputs("usage: yavo-proxy-tun-launch --tun-fd3 --config FILE --tcp-only|--udp|--tls-tcp\n",stderr);return 2;
     }
     for(int i=0;i<3;i++)if(fcntl(i,F_GETFD)<0)return 2;
     if(!independent_tun()||!close_extras()){
         fputs("TUN fd3 must be nonpersistent, single queue, raw IP and proven in a different network namespace\n",stderr);return 2;
     }
     char proxy_path[PATH_MAX],helper_path[PATH_MAX];
-    if(!sibling(proxy_path,"yavo-proxy")||!sibling(helper_path,"yavo-proxy-tun")){
+    if(!sibling(proxy_path,tls?"yavo-proxy-tls":"yavo-proxy")||!sibling(helper_path,"yavo-proxy-tun")){
         fputs("trusted sibling executables required\n",stderr);return 2;
     }
     sigset_t set;sigemptyset(&set);sigaddset(&set,SIGINT);sigaddset(&set,SIGTERM);sigaddset(&set,SIGCHLD);
@@ -168,7 +169,7 @@ int main(int argc,char **argv){
     int out[2]={-1,-1},err[2]={-1,-1};Child proxy={.pid=-1},helper={.pid=-1};
     int result=1;char port[6]={0};Routes routes={0};
     if(sigfd<0||pipe2(out,O_CLOEXEC)||fcntl(out[0],F_SETFL,O_NONBLOCK)<0)goto done;
-    proxy.pid=spawn_proxy(proxy_path,argv[3],argv[4],out[1],report);
+    proxy.pid=spawn_proxy(proxy_path,argv[3],tls?"--tcp-only":argv[4],out[1],report);
     close(out[1]);out[1]=-1;
     if(proxy.pid<=0)goto done;
     int ready=wait_port(out[0],sigfd,&proxy,port,&routes,report);
@@ -191,7 +192,7 @@ done:
     close(TUN);
 cleanup:
     if(!stop(&helper,true))result=1;
-    if(!stop(&proxy,false))result=1;
+    if(!stop_with_grace(&proxy,false,tls?TLS_STOP_MS:STOP_MS))result=1;
     for(int i=0;i<2;i++){if(out[i]>=0)close(out[i]);if(err[i]>=0)close(err[i]);}
     if(sigfd>=0)close(sigfd);
     if(result)fputs("TUN launcher failed or child exited unexpectedly\n",stderr);

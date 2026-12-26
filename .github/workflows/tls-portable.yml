@@ -1,7 +1,7 @@
 name: Explicit portable TLS Linux candidate
 on:
   push:
-    branches: [proxy-p30-tls-portable-staging]
+    branches: [proxy-p30-tls-portable-staging, proxy-p31-linux-combined-staging]
 permissions:
   contents: read
 env:
@@ -78,6 +78,13 @@ jobs:
             python3 -B "tests/$suite.py" "$W/yavo-proxy-tls" | tee "$E/$suite.json"
           done
           python3 -B tools/verify-portable-tls.py --work "$W" --evidence "$E"
+      - name: Actual static binary dedicated TLS TUN ingress
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/tls-portable-build"
+          E="$RUNNER_TEMP/tls-portable-evidence"
+          python3 -B tests/tls_tun_ingress_loopback.py "$W/yavo-proxy-tls" | tee "$E/tls-tun-ingress.json"
+          python3 -B -c 'import json,sys; d,r=[json.load(open(p)) for p in sys.argv[1:]]; assert d["status"]==r["status"]=="passed" and d["checks"]==7 and d["binary_sha256"]==r["binary_sha256"]' "$E/tls-tun-ingress.json" "$E/portable-tls-gate.json"
       - name: Actual portable candidate archive (native external platform gate still required)
         run: |
           set -euo pipefail
@@ -86,7 +93,7 @@ jobs:
           B="$RUNNER_TEMP/tls-portable-package"
           mkdir -m700 "$B" "$B/yavo-proxy-tls-portable"
           P="$B/yavo-proxy-tls-portable"
-          cp "$W/yavo-proxy-tls" "$W/portable-tls-build.json" "$W/LICENSE-OPENSSL.txt" "$W/OPENSSL-SOURCE-NOTICES.txt" "$W/elf.stdout" "$W/source-signature.stdout" "$E/portable-tls-gate.json" "$P/"
+          cp "$W/yavo-proxy-tls" "$W/portable-tls-build.json" "$W/LICENSE-OPENSSL.txt" "$W/OPENSSL-SOURCE-NOTICES.txt" "$W/elf.stdout" "$W/source-signature.stdout" "$E/portable-tls-gate.json" "$E/tls-tun-ingress.json" "$P/"
           cp native/tls-portable-lock.json LICENSE-NOTICE.txt "$P/"
           cp ../compiler-src/LICENSE "$P/LICENSE-YAVO.txt"
           cp "$(dirname "$PROXY_TLS_ZIG")/LICENSE" "$P/LICENSE-ZIG.txt"

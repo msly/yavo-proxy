@@ -13,6 +13,7 @@ use outbound
 use tls/tls_transport
 use tls/shutdown
 use tls/controlled_startup
+use tun_ingress
 
 struct SecureTunnel {
     tube: Tube
@@ -254,28 +255,37 @@ fn addSingle(settings: inout Config) {
             udpAssociate: settings.udpAssociate, udpTargets: udpTargets})
 }
 
-fn runControlled(path: str, owner: inout Controller) -> int {
+fn runControlled(path: str, owner: inout Controller, tunMode: bool, report: bool) -> int {
     let loaded = config.load(path) catch e {
         eprintln(format("config: ${e.code} at byte ${e.offset}"))
         return 2
     }
     var settings = loaded
+    if tunMode {
+        if !tun_ingress.allowed(settings, false, report) { return 2 }
+        if settings.routing.udpExternalSource.len() != 0 || settings.routing.udpTargets.len() != 0 {
+            eprintln("TLS TUN ingress is TCP-only")
+            return 2
+        }
+    }
     let trust = prepareTrust(settings) catch code { return code }
     let single = settings.inbounds.len() == 0
     if single { addSingle(&settings) }
     let shared = Arc(settings)
     let state = Arc(Mutex(IngressState{}))
     let handlers = mixedHandlers(shared, state, trust)
-    return controlled_startup.serve[MixedInlet](shared, handlers, state, &owner, single)
+    return controlled_startup.serveWithRouteReport[MixedInlet](shared, handlers, state, &owner, single, report)
 }
 
-fn controlled(path: str) -> int {
+fn controlled(path: str) -> int { return controlledMode(path, false, false) }
+
+fn controlledMode(path: str, tunMode: bool, report: bool) -> int {
     // Before reading config, trust, binding, or spawning any service thread.
     var owner = shutdown.open() catch _ {
         eprintln("shutdown signal ownership unavailable")
         return 1
     }
-    let result = runControlled(path, &owner)
+    let result = runControlled(path, &owner, tunMode, report)
     shutdown.finish(&owner) catch _ {
         eprintln("shutdown signal cleanup failed")
         if result != 0 { return result }
@@ -288,6 +298,14 @@ fn run() -> int {
     let argv = os.args()
     let usage = "usage: yavo-proxy-tls --config FILE --tls-name DNS_NAME --tls-ca RELATIVE_CA_PEM\n       yavo-proxy-tls --config FILE [--graceful-stop]\n"
     if args.isHelp(argv) { return args.writeHelp(usage) }
+    if argv.len() >= 2 && argv[1] == "--tun-ingress" {
+        if (argv.len() != 4 && (argv.len() != 5 || argv[4] != "--report-routes")) || argv[2].len() == 0 || argv[2].startsWith("-") || argv[3] != "--tcp-only" {
+            eprintln("usage: yavo-proxy-tls --tun-ingress FILE --tcp-only")
+            return 2
+        }
+        return controlledMode(argv[2], true, argv.len() == 5)
+    }
+
     if argv.len() == 4 && argv[1] == "--config" && argv[3] == "--graceful-stop" &&
         argv[2].len() != 0 && !argv[2].startsWith("-") {
         return controlled(argv[2])

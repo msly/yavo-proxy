@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "protocol": "socks5",
+  "listenPort": 0,
+  "timeoutMs": 10000,
+  "ipv6": true,
+  "targets": [
+    "192.0.2.1:8080",
+    "[2001:db8::1]:8080"
+  ],
+  "udpAssociate": false,
+  "routes": {
+    "192.0.2.1:8080": "hop",
+    "[2001:db8::1]:8080": "hop"
+  },
+  "socks5Upstreams": [
+    {
+      "name": "hop",
+      "ip": "127.0.0.1",
+      "port": 18083,
+      "tlsName": "hop.example.test",
+      "tlsCa": "hop-ca.pem"
+    }
+  ]
+}
