@@ -81,8 +81,33 @@ def extract(a):
 def fixed_tool(path,zig,subcommand,extra=()):
     path.write_text("#!/bin/sh\nexec "+shlex.join([str(zig),subcommand,*extra])+' "$@"\n')
     path.chmod(0o700)
+def actual_baseline(log, source):
+    rows=[]
+    for row in log.splitlines():
+        if "-cc1" not in row: continue
+        t=shlex.split(row)
+        if "-cc1" not in t or str(source) not in t:continue
+        require("-target-cpu" in t and "-triple" in t,"actual compiler target absent")
+        cpu=t[t.index("-target-cpu")+1];triple=t[t.index("-triple")+1]
+        features={t[i+1] for i,x in enumerate(t[:-1]) if x=="-target-feature"}
+        require(cpu==LOCK["cpu"] and triple.startswith("x86_64-") and "musl" in triple,"actual baseline policy differs")
+        require(all("-"+f in features and "+"+f not in features for f in ("avx","avx2","avx512f","avx512vl","bmi2")),
+                "actual unsupported CPU feature policy")
+        rows.append({"cpu":cpu,"triple":triple,"features_sha256":hashlib.sha256("\n".join(sorted(features)).encode()).hexdigest(),
+                     "avx_avx2_avx512_bmi2_disabled":True})
+    require(rows,"actual successful generated-C target not recorded")
+    return rows
+
+def probe_baseline(a,env):
+    source=a.work/"cpu-probe.c";source.write_text("int yavo_cpu_probe(int x) { return x + 1; }\n")
+    output=a.work/"cpu-probe.o"
+    run([a.zig,"cc","-v","-target",LOCK["target"],"-march="+LOCK["zig_march"],"-c",source,"-o",output],
+        a.work,env,a.work,"cpu-probe",180)
+    require(output.is_file() and output.stat().st_size>0,"actual compiler object probe absent")
+    return actual_baseline((a.work/"cpu-probe.stderr").read_text(),source)
+
 def build_ssl(a,env,source):
-    for name,sub,flags in (("cc","cc",("-target",LOCK["target"],"-march=x86-64")),
+    for name,sub,flags in (("cc","cc",("-target",LOCK["target"],"-march="+LOCK["zig_march"])),
                            ("ar","ar",()),("ranlib","ranlib",())):
         fixed_tool(a.work/name,a.zig,sub,flags)
     ssl_env={**env,"CC":str(a.work/"cc"),"AR":str(a.work/"ar"),"RANLIB":str(a.work/"ranlib")}
@@ -108,7 +133,7 @@ def emit(a,env,source,archives):
         p=ROOT/"native"/name;shutil.copyfile(file(p),app/name);inputs["native/"+name]=sha(app/name)
     for name,h in archives.items():
         shutil.copyfile(source/name,app/name);require(sha(app/name)==h,"archive changed during copy")
-    cc=[a.zig,"cc","-target",LOCK["target"],"-march=x86-64","-std=c17","-O2","-c"]
+    cc=[a.zig,"cc","-target",LOCK["target"],"-march="+LOCK["zig_march"],"-std=c17","-O2","-c"]
     run([*cc,"tls_client.c","-o","tls.o","-isystem",source/"include"],app,env,a.work,"tls-shim")
     run([*cc,"shutdown.c","-o","shutdown.o"],app,env,a.work,"shutdown-shim")
     # Use the exact public compiler source and its authoritative bootstrap
@@ -145,7 +170,7 @@ def emit(a,env,source,archives):
     shutil.copyfile(file(runtime),app/"yavo_rt.h")
     before=sha(generated)
     binary=a.work/"yavo-proxy-tls"
-    link=[a.zig,"cc","-v","-target",LOCK["target"],"-march=x86-64","-std=c17","-fno-strict-aliasing","-O2","-s","-static",
+    link=[a.zig,"cc","-v","-target",LOCK["target"],"-march="+LOCK["zig_march"],"-std=c17","-fno-strict-aliasing","-O2","-s","-static",
           "-I",app,generated,app/"tls.o",app/"shutdown.o",app/"libssl.a",app/"libcrypto.a","-pthread","-lm","-o",binary]
     run(link,app,env,a.work,"portable-link",600)
     require(sha(generated)==before and sha(app/"yavo_rt.h")==sha(runtime) and
@@ -154,17 +179,7 @@ def emit(a,env,source,archives):
     elf=(a.work/"elf.stdout").read_text()
     require("Advanced Micro Devices X86-64" in elf and "INTERP" not in elf and "(NEEDED)" not in elf and
             "GLIBC_" not in elf,"not an independent static musl ELF")
-    verbose=(a.work/"portable-link.stderr").read_text()
-    cpu=[]
-    for row in verbose.splitlines():
-        if "-cc1" not in row: continue
-        t=shlex.split(row)
-        if "-cc1" not in t or str(generated) not in t: continue
-        require("-target-cpu" in t and "-triple" in t,"actual compiler target absent")
-        target_cpu=t[t.index("-target-cpu")+1];triple=t[t.index("-triple")+1]
-        require(target_cpu=="x86-64" and triple.startswith("x86_64-") and "musl" in triple,"actual baseline policy differs")
-        cpu.append({"cpu":target_cpu,"triple":triple})
-    require(cpu,"actual successful generated-C target not recorded")
+    cpu=actual_baseline((a.work/"portable-link.stderr").read_text(),generated)
     run(["objdump","-d","-M","intel","--no-show-raw-insn",binary],a.work,env,a.work,"disassembly",240)
     scan_spec=importlib.util.spec_from_file_location("old_isa",ROOT/"tools/build-portable-linux.py")
     old_isa=importlib.util.module_from_spec(scan_spec);scan_spec.loader.exec_module(old_isa)
@@ -199,7 +214,11 @@ def main(a):
     env=dict(PATH="/usr/bin:/bin",HOME=str(a.work/"home"),LANG="C.UTF-8",TMPDIR=str(a.work/"tmp"),
              TEMP=str(a.work/"tmp"),TMP=str(a.work/"tmp"),YAVO_HOME=str(a.zig.parent.parent.parent),
              YAVO_CACHE_DIR="",ZIG_GLOBAL_CACHE_DIR=str(a.work/"zig-global"),ZIG_LOCAL_CACHE_DIR=str(a.work/"zig-local"))
-    signature=verify_signature(a,env);source=extract(a);archives=build_ssl(a,env,source);result=emit(a,env,source,archives)
+    signature=verify_signature(a,env)
+    require("-march="+LOCK["zig_march"] in LOCK["openssl_configure"],"configured CPU spelling drift")
+    initial_cpu=probe_baseline(a,env)
+    source=extract(a);archives=build_ssl(a,env,source);result=emit(a,env,source,archives)
+    result["initial_actual_cpu_probe"]=initial_cpu
     shutil.copyfile(file(source/"LICENSE.txt"),a.work/"LICENSE-OPENSSL.txt")
     # Preserve actual notices from the signed source, not guessed text.
     notices={}

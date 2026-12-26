@@ -16,6 +16,7 @@
   "zig_sha256": "58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b",
   "target": "x86_64-linux-musl",
   "cpu": "x86-64",
-  "openssl_configure": ["linux-x86_64", "no-shared", "no-pinshared", "no-dso", "no-module", "no-engine", "no-legacy", "no-asm", "no-zlib", "no-zstd", "no-brotli", "no-comp", "no-async", "no-apps", "no-tests", "no-docs", "no-autoload-config", "-O2", "-march=x86-64"],
+  "zig_march": "x86_64",
+  "openssl_configure": ["linux-x86_64", "no-shared", "no-pinshared", "no-dso", "no-module", "no-engine", "no-legacy", "no-asm", "no-zlib", "no-zstd", "no-brotli", "no-comp", "no-async", "no-apps", "no-tests", "no-docs", "no-autoload-config", "-O2", "-march=x86_64"],
   "scope": "Independent portable candidate; no FIPS claim. no-asm is a portability/debugging option and may significantly reduce crypto throughput. No gain is claimed."
 }
