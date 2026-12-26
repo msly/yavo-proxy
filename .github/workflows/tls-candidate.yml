@@ -2,7 +2,7 @@ name: TLS upstream candidate (opt-in Linux)
 
 on:
   push:
-    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging]
+    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging]
   workflow_dispatch:
 
 permissions:
@@ -170,7 +170,14 @@ jobs:
           python3 -B tests/tls_graceful_loopback.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" | tee "$RUNNER_TEMP/tls-evidence/graceful-release.json"
           ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             python3 -B tests/tls_graceful_loopback.py "$RUNNER_TEMP/tls-san/proxy-tls-san" | tee "$RUNNER_TEMP/tls-evidence/graceful-san.json"
-      - name: Verify complete exact TLS product gate (31 Release and 31 sanitizer; 32 native cycles each)
+      - name: Identity-bound ordered rule routing in actual mixed TLS product
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/tls-evidence"
+          python3 -B tests/tls_route_rules_loopback.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" | tee "$E/rules-release.json"
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            python3 -B tests/tls_route_rules_loopback.py "$RUNNER_TEMP/tls-san/proxy-tls-san" | tee "$E/rules-san.json"
+      - name: Verify complete exact TLS product gate (33 Release and 33 sanitizer; 32 native cycles each)
         run: |
           set -euo pipefail
           python3 -B tools/verify-tls-receipts.py --evidence "$RUNNER_TEMP/tls-evidence" \

@@ -61,7 +61,7 @@ fn groups(part: str, words: inout Vec[int]) -> bool {
 
 // Pure, bounded hextet grammar. At most one :: expands at least one
 // group. No dotted tail, whitespace, brackets, zone, DNS or percent escape.
-pub fn parse(text: str) -> ?Ip6 {
+pub fn parseAddressBits(text: str) -> ?Ip6 {
     if text.len() < 2 || text.len() > 39 { return none }
     var words: Vec[int] = []
     if let at = text.find("::") {
@@ -76,6 +76,14 @@ pub fn parse(text: str) -> ?Ip6 {
     }
     let ip = Ip6{a: words[0] * 65536 + words[1], b: words[2] * 65536 + words[3],
         c: words[4] * 65536 + words[5], d: words[6] * 65536 + words[7]}
+    return ip
+}
+
+// Only actual endpoints use the original restricted address policy.
+// Network prefixes may have a zero or reserved network base; neither is
+// accepted as a connection target by this wrapper.
+pub fn parse(text: str) -> ?Ip6 {
+    let ip = parseAddressBits(text) ?? return none
     if !valid(ip) { return none }
     return ip
 }

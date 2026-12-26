@@ -25,7 +25,7 @@
 | 资源控制 | 明确队列、worker、握手/session 期限；多入口合计最多4 worker/8等待 | 混合入口同左；可选 Linux SIGINT/SIGTERM 关闭监听/丢弃未派发任务，活跃会话按原期限结束 |
 | 其余协议、TUN、系统/透明代理、广域 UDP、通用 DNS、任意公网代理 | 尚未实现 | 尚未实现 |
 
-上一阶段已独立实测普通16项原生、227组 Debug/Release、TLS21组 Release 和21组 ASan/UBSan。当前门保留原有序名称摘要并增加多出站6组和1项原生、TLS合法新格式拒绝2组。**当前集成工作流保留全部旧门，另外要求普通防TLS降级1组、混合TLS4组和真实停机4组：精确提交普通 Debug/Release 各234、17项原生，独立TLS31+31及独立信号宿主32轮/版，且必须实测同一归档解包的可执行文件后才允许上传。** 只有相应 Actions 的真实成功回执才是此精确版本的远端证明，不能拿旧版本回执代替。所有运行测试仅为 Linux x86-64 自建本机回环，未验真实非回环连接、跨平台实机或正式部署。不自动建 Release，不为独立代理项目选择许可证。
+上一阶段已独立实测普通16项原生、227组 Debug/Release、TLS21组 Release 和21组 ASan/UBSan。当前门保留原有序名称摘要并增加多出站6组和1项原生、TLS合法新格式拒绝2组。**当前集成工作流保留全部旧门，另外要求普通防TLS降级1组、混合TLS4组和真实停机4组：精确提交普通 Debug/Release 各239、18项原生（含规则路由5组），独立TLS33+33（含规则路由2组）及独立信号宿主32轮/版，且必须实测同一归档解包的可执行文件后才允许上传。** 只有相应 Actions 的真实成功回执才是此精确版本的远端证明，不能拿旧版本回执代替。所有运行测试仅为 Linux x86-64 自建本机回环，未验真实非回环连接、跨平台实机或正式部署。不自动建 Release，不为独立代理项目选择许可证。
 
 ## 三分钟源码试用
 
@@ -529,6 +529,42 @@ mixed 的客户端连接自己的入口。例如，已准备好自有回环 TCP/
 才发出 SOCKS5 请求。它不是 TLS 终止、通用 HTTPS 代理协议或正式发布；
 旧单上游命令保留；新的 `yavo-proxy-tls --config FILE` 明示混合出站模式支持同进程 direct、普通 SOCKS5 和多个独立 TLS-SOCKS5 上游及已有多入口。普通 binary 对 TLS 配置失败关闭，TLS HTTP forward 和上游 UDP 不支持。统一入口另支持显式 `--graceful-stop`：真实 SIGINT/SIGTERM 或服务错误停止所有入口，拥有 listener 先关闭，未派发任务丢弃，活跃会话按原有界期限自然结束；不硬取消、不开放管理端口。具体构建、依赖、配置、边界和可执行本机验收见 [TLS 上游指南](native/README.md)。
 
+## v2 可选有序路由规则（不扩大目标授权）
+
+保留原有 `targets` 精确数值 IP:port 白名单、静态 `hostAliases` 和受控 DNS 授权组。旧 `routes` 写法不变。若授权目标较多，可显式使用最多16条 `routeRules`；与 `routes` 及旧单数 `socks5Upstream` 互斥。定义具名 `socks5Upstreams` 后，规则的 `outbound` 必须精确引用其标签或小写 `direct`。例如（各端口只指向操作者自己启动的回环测试服务）：
+
+```json
+{
+  "version": 2,
+  "protocol": "http",
+  "listenPort": 18080,
+  "timeoutMs": 5000,
+  "ipv6": true,
+  "targets": ["127.0.0.1:18081", "127.0.0.1:18082", "[::1]:18083"],
+  "hostAliases": {"127.0.0.1:18082": "chosen.alpha.test:18082"},
+  "socks5Upstreams": [
+    {"name": "alpha", "ip": "127.0.0.1", "port": 18084},
+    {"name": "beta", "ip": "127.0.0.1", "port": 18085}
+  ],
+  "routeRules": [
+    {"domainSuffix": "alpha.test", "outbound": "alpha"},
+    {"cidr": "::1/128", "outbound": "beta"},
+    {"cidr": "127.0.0.0/8", "outbound": "direct"}
+  ]
+}
+```
+
+- 每条记录仅允许一个 `cidr` 或 `domainSuffix` 加 `outbound`。CIDR 仅规范数值网络前缀，主机位必须为零，IPv4 前缀 0..32，IPv6 0..128 且需 `ipv6:true`；IPv6 规范压缩小写，无括号、zone、映射语义。名称后缀遵循同一多标签 ASCII 主机名语法，大小写折叠、按完整标签边界匹配，拒绝星号、尾点、IDNA 和模糊匹配。
+- 在读取配置时，按声明顺序选择匹配每个已授权端点的地址前缀或该端点**已配置**的静态/DNS 名称的后缀。第一条匹配生效；同一端点的不同别名若各自第一条后缀规则指定不同出站，则配置被拒绝，即使地址规则更早。重复选择条件、缺失匹配、未知或未使用的出站也拒绝。一个真实端点只有一个确定路由；同一端点以数值地址或任何已授权名称请求都走同一个出站。这不是运行时按请求域名切换同一 IP:port 出站的机制。
+- **CIDR/名称后缀绝不是授权。** 请求必须先匹配精确目标或已配置名称/端口。DNS 每个答复仍须通过原有明确地址组授权，选到的实际数值端点只有其预编译路由；不会为匹配某个 CIDR 额外拨号、重新解析、自动添加地址或回退其他出站。旧 UDP 明确 direct 子集的限制照旧适用。
+- 统一 TLS-capable 入口使用同一预编译规则，可由标签选择经过严格 CA/SAN 验证的 TLS-SOCKS5 上游；普通入口遇到 TLS 标记拒绝，不做明文回退。所有必跑测试使用 127/::1 回环；另有独立 user+net namespace 的文档地址回放，只有实际能力和四项验证成功才可声称该专用非回环夹具已验证。若只读 netlink 或 namespace 被禁止，明确记录 unavailable，不修改宿主或绕行；这不代表真实外部网络或 TUN 可用。
+
+独立 namespace 回放（不需要 sudo；要求执行环境允许在新 user+net namespace 配置自身 lo）：
+
+```sh
+python3 -B tests/route_rules_netns.py ./out/yavo-proxy-release
+```
+
 ## 验收
 
 ```sh
@@ -572,10 +608,10 @@ python3 -B tests/dns6_loopback.py ./out/yavo-proxy
 哈希，并核对全部有序用例名称的冻结摘要。成功门后打包这一份实际测试过的 Release，绝不重新编译替代产物。
 `tools/package-smoke.py` 在同一 Linux runner 的新解包目录里使用空 HOME、
 明确 PATH 与子进程环境，保留原18项观察及4项完整性反例，实际运行随包双入口样例的 HTTP/SOCKS5 两次请求，并实际运行新增的
-AAAA 9、v2 UDP 9、多入口7、多出站6、防TLS降级1 共32组，并运行随包多出站样例的3次实际请求；不声称是另一台机器、容器或跨平台验证。
-独立 TLS 工作流保留之前27组，追加4组真实信号/故障停止，共31组 Release 和31组 ASan/UBSan，并单独验证信号资源32轮/版，汇总绑定二进制。
-再对同一解包后二进制跑完整31组。旧有序名称摘要分别单独核验。
-普通 main/PR 的现有触发保留；`proxy-p23-graceful-staging` 的一次明确推送
+AAAA 9、v2 UDP 9、多入口7、多出站6、防TLS降级1、规则路由5 共37组，并运行随包多出站样例的3次实际请求；不声称是另一台机器、容器或跨平台验证。
+独立 TLS 工作流保留此前31组，追加2组真实规则出站路由，共33组 Release 和33组 ASan/UBSan，并单独验证信号资源32轮/版，汇总绑定二进制。
+再对同一解包后二进制跑完整33组。旧有序名称摘要分别单独核验。
+普通 main/PR 的现有触发保留；`proxy-p24-rules-staging` 的一次明确推送
 同步运行普通和独立 TLS 两个 gate，不触发其它主仓流程。只有实际门通过才上传
 各自候选 tar.gz 及 SHA256SUMS，独立于 always 保留的编译和测试回执。不建 tag、
 Release 或部署，不接触外部代理目标。

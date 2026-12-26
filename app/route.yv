@@ -111,22 +111,27 @@ pub fn wireIp(bytes: []byte, at: int) -> int {
     return int(bytes[at]) * 16777216 + int(bytes[at + 1]) * 65536 + int(bytes[at + 2]) * 256 + int(bytes[at + 3])
 }
 
-pub fn ipv4(text: str) -> int {
+pub fn ipv4AddressBits(text: str) -> ?int {
     var ip = 0
     var start = 0
     var dots = 0
     for i in 0..text.len() {
         if text[i] == '.' {
             let n = decimal(text[start..i])
-            if n < 0 || n > 255 || dots == 3 { return 0 }
+            if n < 0 || n > 255 || dots == 3 { return none }
             ip = ip * 256 + n
             dots += 1
             start = i + 1
         }
     }
     let last = decimal(text[start..text.len()])
-    if dots != 3 || last < 0 || last > 255 { return 0 }
+    if dots != 3 || last < 0 || last > 255 { return none }
     ip = ip * 256 + last
+    return ip
+}
+
+pub fn ipv4(text: str) -> int {
+    let ip = ipv4AddressBits(text) ?? return 0
     if !validIp(ip) { return 0 }
     return ip
 }

@@ -1,0 +1,51 @@
+use config
+use route
+use route_rules
+
+fn doc(extra: str) -> String {
+    return format("{\"version\":2,\"protocol\":\"http\",\"listenPort\":0,\"timeoutMs\":1000,\"ipv6\":true,\"targets\":[\"192.0.2.4:443\",\"192.0.2.9:443\",\"[2001:db8::1]:443\"]${extra}}")
+}
+
+fn rejected(extra: str, code: str) -> bool {
+    let _ = config.parse(doc(extra)) catch e { return e.code == code && e.offset >= 0 }
+    return false
+}
+
+fn main() {
+    let hops = ",\"socks5Upstreams\":[{\"name\":\"alpha\",\"ip\":\"127.0.0.1\",\"port\":4567},{\"name\":\"beta\",\"ip\":\"127.0.0.1\",\"port\":5678}]"
+    let alias = ",\"hostAliases\":{\"192.0.2.4:443\":\"a.example.test:443\"}"
+    let rules = ",\"routeRules\":[{\"domainSuffix\":\"EXAMPLE.TEST\",\"outbound\":\"alpha\"},{\"cidr\":\"192.0.2.0/24\",\"outbound\":\"direct\"},{\"cidr\":\"2001:db8::/32\",\"outbound\":\"beta\"}]"
+    let cfg = config.parse(doc(format("${hops}${alias}${rules}"))) catch e { panic("ordered rule configuration") }
+    assert(route.hopPort(cfg.routing, cfg.routing.targets[0]) == 4567)
+    assert(route.hopPort(cfg.routing, cfg.routing.targets[1]) == 0)
+    assert(route.hopPort(cfg.routing, cfg.routing.targets[2]) == 5678)
+    let numeric = route.selectAuthority(cfg.targetPorts, cfg.routing, "192.0.2.4:443")
+    let named = route.selectAuthority(cfg.targetPorts, cfg.routing, "A.Example.Test:443")
+    assert(numeric.targetIndex == 1 && named.targetIndex == 1)
+    assert(route.selectAuthority(cfg.targetPorts, cfg.routing, "b.example.test:443").targetIndex == 0)
+    assert(route.selectAuthority(cfg.targetPorts, cfg.routing, "192.0.2.100:443").targetIndex == 0)
+    assert(route.selectAuthority(cfg.targetPorts, cfg.routing, "[2001:db8::2]:443").targetIndex == 0)
+    let reversed = ",\"routeRules\":[{\"cidr\":\"192.0.2.4/32\",\"outbound\":\"alpha\"},{\"cidr\":\"192.0.2.0/24\",\"outbound\":\"direct\"},{\"domainSuffix\":\"example.test\",\"outbound\":\"beta\"},{\"cidr\":\"2001:db8::/32\",\"outbound\":\"beta\"}]"
+    let earlier = config.parse(doc(format("${hops}${alias}${reversed}"))) catch _ { panic("CIDR declaration precedes suffix") }
+    assert(route.hopPort(earlier.routing, earlier.routing.targets[0]) == 4567)
+    assert(rejected(",\"routeRules\":[]", "no-route-rules"))
+    assert(rejected(",\"routeRules\":[{\"cidr\":\"192.0.2.1/24\",\"outbound\":\"direct\"}]", "route-rule-cidr"))
+    assert(rejected(",\"routeRules\":[{\"cidr\":\"2001:db8::1/32\",\"outbound\":\"direct\"}]", "route-rule-cidr"))
+    assert(rejected(",\"routeRules\":[{\"cidr\":\"192.0.2.0/33\",\"outbound\":\"direct\"}]", "route-rule-cidr"))
+    assert(rejected(",\"routeRules\":[{\"cidr\":\"2001:0db8::/32\",\"outbound\":\"direct\"}]", "route-rule-cidr"))
+    assert(rejected(",\"routeRules\":[{\"domainSuffix\":\"*.example.test\",\"outbound\":\"direct\"}]", "route-rule-domain"))
+    assert(rejected(",\"routeRules\":[{\"domainSuffix\":\"example.test\",\"outbound\":\"unknown\"}]", "route-outbound"))
+    assert(rejected(",\"routeRules\":[{\"cidr\":\"0.0.0.0/0\",\"domainSuffix\":\"example.test\",\"outbound\":\"direct\"}]", "route-rule-fields"))
+    assert(rejected(",\"routeRules\":[{\"cidr\":\"0.0.0.0/0\",\"outbound\":\"direct\"}]", "missing-route"))
+    assert(rejected(",\"routeRules\":[{\"domainSuffix\":\"example.test\",\"outbound\":\"direct\"},{\"domainSuffix\":\"EXAMPLE.TEST\",\"outbound\":\"direct\"}]", "duplicate-route-rule"))
+    assert(rejected(format("${rules},\"routes\":{}"), "route-rules-exclusive"))
+    let groups = ",\"dnsResolver\":{\"ip\":\"127.0.0.1\",\"port\":6789,\"timeoutMs\":1000},\"dnsHosts\":{\"192.0.2.4:443\":\"a.other.test:443\"}"
+    let conflicting = ",\"routeRules\":[{\"domainSuffix\":\"example.test\",\"outbound\":\"alpha\"},{\"domainSuffix\":\"other.test\",\"outbound\":\"beta\"},{\"cidr\":\"0.0.0.0/0\",\"outbound\":\"direct\"},{\"cidr\":\"::/0\",\"outbound\":\"direct\"}]"
+    assert(rejected(format("${hops}${alias}${groups}${conflicting}"), "route-rule-alias-conflict"))
+    let full = config.parse(doc(",\"routeRules\":[{\"cidr\":\"0.0.0.0/0\",\"outbound\":\"direct\"},{\"cidr\":\"::/0\",\"outbound\":\"direct\"}]")) catch _ { panic("zero network prefixes") }
+    assert(full.routing.targets.len() == 3 && route.isDirect(full.routing.targets[2]))
+    if let boundary = route_rules.cidr("2001:db8::1/128", true, 0, 0) {
+        assert(boundary.prefix == 128)
+    } else { panic("full prefix") }
+    println("ordered rules choose only authorized endpoint identities")
+}

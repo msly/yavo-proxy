@@ -1,5 +1,6 @@
 use std/{input, json}
 use route
+use route_rules
 use auth
 use ip6
 
@@ -242,9 +243,9 @@ fn targetKeys(allowed: []Target, multi: bool) -> Vec[String] {
 }
 
 fn routePlan(text: str, upstream: JsonSpan, upstreams: JsonSpan, mapping: JsonSpan, listen: int,
-    targets: sink Vec[Target], multi: bool, allow6: bool) -> RoutePlan ! ConfigError {
+    targets: sink Vec[Target], multi: bool, allow6: bool, ruleMode: bool) -> RoutePlan ! ConfigError {
     var plan = RoutePlan{targets: targets, multiAddress: multi, ipv6: allow6}
-    if mapping.start < 0 {
+    if mapping.start < 0 && !ruleMode {
         // Explicit v2 requires one route for every endpoint, even direct.
         if upstream.start >= 0 { return err(issue("missing-routes", upstream.start)) }
         if upstreams.start >= 0 { return err(issue("missing-routes", upstreams.start)) }
@@ -259,6 +260,7 @@ fn routePlan(text: str, upstream: JsonSpan, upstreams: JsonSpan, mapping: JsonSp
         plan.upstreams = try parseUpstreams(text, upstreams, listen, plan.targets)
         plan.namedUpstreams = true
     }
+    if ruleMode { return plan }
     let keys = targetKeys(plan.targets, multi)
     let slots = json.selectObjectStrict(text[mapping.start..mapping.end], keys, 1) catch e {
         return err(issue(e.code, mapping.start + e.offset))
@@ -285,6 +287,72 @@ fn routePlan(text: str, upstream: JsonSpan, upstreams: JsonSpan, mapping: JsonSp
         }
     }
     return plan
+}
+
+// Strict ordered rule records. The selector and hop are validated only
+// against already parsed application configuration. No authorization is
+// introduced here, and every allowed endpoint must receive a unique hop.
+fn parseRule(text: str, span: JsonSpan, plan: RoutePlan) -> Rule ! ConfigError {
+    let keys = ["cidr".toString(), "domainSuffix".toString(), "outbound".toString()]
+    let fields = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
+        return err(issue(e.code, span.start + e.offset))
+    }
+    if (fields[0].start < 0) == (fields[1].start < 0) || fields[2].start < 0 {
+        return err(issue("route-rule-fields", span.start))
+    }
+    let hopPos = absoluteSpan(span, fields[2])
+    let label = try stringAt(text, hopPos)
+    var hop = 0
+    if label != "direct" {
+        hop = route.upstreamIndex(plan.upstreams, label)
+        if hop == 0 { return err(issue("route-outbound", hopPos.start)) }
+    }
+    if fields[0].start >= 0 {
+        let pos = absoluteSpan(span, fields[0])
+        let selector = try stringAt(text, pos)
+        let rule = route_rules.cidr(selector, plan.ipv6, hop, pos.start) ?? return err(issue("route-rule-cidr", pos.start))
+        return rule
+    }
+    let pos = absoluteSpan(span, fields[1])
+    let selector = try stringAt(text, pos)
+    let rule = route_rules.domain(selector, hop, pos.start) ?? return err(issue("route-rule-domain", pos.start))
+    return rule
+}
+
+fn applyRules(text: str, span: JsonSpan, plan: inout RoutePlan) -> () ! ConfigError {
+    if text[span.start] != '[' { return err(issue("expected-rules-array", span.start)) }
+    let end = span.end - 1
+    var start = span.start + 1
+    while start < end && space(text[start]) { start += 1 }
+    if start == end { return err(issue("no-route-rules", span.start)) }
+    var rules: Vec[Rule] = []
+    loop {
+        if rules.len() >= 16 { return err(issue("too-many-route-rules", start)) }
+        let stop = entryEnd(text, start, end)
+        let item = try parseRule(text, JsonSpan{start: start, end: stop}, plan)
+        for earlier in &rules {
+            if route_rules.sameSelector(earlier, item) { return err(issue("duplicate-route-rule", item.offset)) }
+        }
+        rules.push(item)
+        if stop == end { break }
+        start = stop + 1
+    }
+    var used: Vec[bool] = []
+    for i in 0..plan.upstreams.len() { used.push(false) }
+    for i in 0..plan.targets.len() {
+        let selected = route_rules.choose(rules, plan.targets[i], i + 1, plan.hostAliases)
+        if selected < 0 { return err(issue("route-rule-alias-conflict", span.start)) }
+        if selected == 0 { return err(issue("missing-route", span.start)) }
+        let hop = rules[selected - 1].hop
+        if hop != 0 {
+            plan.targets[i].chained = true
+            plan.targets[i].upstreamIndex = hop
+            used[hop - 1] = true
+        }
+    }
+    for selected in used {
+        if !selected { return err(issue("unused-upstream", span.start)) }
+    }
 }
 
 // Static alias authority is unique across all entries. Only explicit v2
@@ -365,6 +433,21 @@ struct TcpSessionPolicy {
     maxSessionMs: int = 0
 }
 
+fn loadDnsAliases(text: str, slots: []JsonSpan, listen: int, multi: bool, allow6: bool,
+    routing: inout RoutePlan, aliases: inout Vec[HostAlias]) -> () ! ConfigError {
+    if slots[19].start >= 0 && (!multi || !allow6) { return err(issue("dns6-ipv6-opt-in", slots[19].start)) }
+    if (slots[13].start >= 0) != (slots[14].start >= 0 || slots[19].start >= 0) {
+        return err(issue("dns-config-pair", 0))
+    }
+    if slots[13].start >= 0 {
+        let spec = try dnsSpec(text, slots[13], listen, routing)
+        try addHostAliases(text, slots[14], routing.targets, true, false, multi, &aliases)
+        try addHostAliases(text, slots[19], routing.targets, true, true, multi, &aliases)
+        routing.dnsPort = spec.port
+        routing.dnsTimeoutMs = spec.timeoutMs
+    }
+}
+
 fn tcpSession(text: str, span: JsonSpan, handshakeMs: int) -> TcpSessionPolicy ! ConfigError {
     if span.start < 0 { return TcpSessionPolicy{} }
     let keys = ["idleMs".toString(), "maxSessionMs".toString()]
@@ -425,14 +508,14 @@ fn rootSlots(text: str, keys: []String) -> Vec[JsonSpan] ! ConfigError {
             // A valid JSON document with a new explicit array can still
             // report root duplicates/unknown keys after that array. Preserve
             // the original shallower diagnostic for unrelated old inputs.
-            let named = ["inbounds".toString(), "socks5Upstreams".toString()]
+            let named = ["inbounds".toString(), "socks5Upstreams".toString(), "routeRules".toString()]
             let found = json.selectObject(text, named, 4) catch _ {
                 return err(issue(shallow.code, shallow.offset))
             }
-            if found[0].start >= 0 || found[1].start >= 0 { return err(issue(deeper.code, deeper.offset)) }
+            if found[0].start >= 0 || found[1].start >= 0 || found[2].start >= 0 { return err(issue(deeper.code, deeper.offset)) }
             return err(issue(shallow.code, shallow.offset))
         }
-        if expanded[21].start < 0 && expanded[22].start < 0 { return err(issue(shallow.code, shallow.offset)) }
+        if expanded[21].start < 0 && expanded[22].start < 0 && expanded[23].start < 0 { return err(issue(shallow.code, shallow.offset)) }
         return expanded
     }
 }
@@ -554,7 +637,7 @@ fn parseInbounds(text: str, span: JsonSpan, allow6: bool, routing: RoutePlan, id
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString(), "udpTargets".toString(), "inbounds".toString(), "socks5Upstreams".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString(), "udpTargets".toString(), "inbounds".toString(), "socks5Upstreams".toString(), "routeRules".toString()]
     let slots = try rootSlots(text, keys)
     let named = slots[21].start >= 0
     for i in 0..4 {
@@ -581,6 +664,13 @@ pub fn parse(text: str) -> Config ! ConfigError {
     if slots[22].start >= 0 {
         if !multi { return err(issue("upstreams-v2-only", slots[22].start)) }
         if slots[8].start >= 0 { return err(issue("upstreams-exclusive", slots[22].start)) }
+    }
+    let ruleMode = slots[23].start >= 0
+    if ruleMode {
+        if !multi { return err(issue("route-rules-v2-only", slots[23].start)) }
+        if slots[9].start >= 0 || slots[8].start >= 0 {
+            return err(issue("route-rules-exclusive", slots[23].start))
+        }
     }
     var protocol = String{}
     var listen = 0
@@ -633,7 +723,17 @@ pub fn parse(text: str) -> Config ! ConfigError {
         if udp && protocol != "socks5" { return err(issue("udp-protocol", span.start)) }
         if udp && multi && slots[20].start < 0 { return err(issue("udp-v2-unsupported", span.start)) }
     }
-    var routing = try routePlan(text, slots[8], slots[22], slots[9], listen, targets, multi, allow6)
+    var routing = try routePlan(text, slots[8], slots[22], slots[9], listen, targets, multi, allow6, ruleMode)
+    // Alias rules depend on the already authorized static/DNS endpoint
+    // identities. In the new mode finish this validation before assigning
+    // hops and before validating whether any UDP subset remains direct.
+    if ruleMode {
+        var namedAliases: Vec[HostAlias] = []
+        try addHostAliases(text, slots[11], routing.targets, false, false, multi, &namedAliases)
+        try loadDnsAliases(text, slots, listen, multi, allow6, &routing, &namedAliases)
+        routing.hostAliases = namedAliases
+        try applyRules(text, slots[23], &routing)
+    }
     if udp && !multi && routing.upstreams.len() != 0 { return err(issue("udp-upstream-unsupported", slots[7].start)) }
     if slots[20].start >= 0 {
         let span = slots[20]
@@ -643,7 +743,7 @@ pub fn parse(text: str) -> Config ! ConfigError {
     let policy = try tcpSession(text, slots[10], ms)
     if udp && policy.idleMs != 0 { return err(issue("udp-tcp-session-unsupported", slots[10].start)) }
     var aliases: Vec[HostAlias] = []
-    try addHostAliases(text, slots[11], routing.targets, false, false, multi, &aliases)
+    if !ruleMode { try addHostAliases(text, slots[11], routing.targets, false, false, multi, &aliases) }
     var httpForward = false
     if slots[12].start >= 0 {
         let span = slots[12]
@@ -655,18 +755,10 @@ pub fn parse(text: str) -> Config ! ConfigError {
         }
         if httpForward && protocol != "http" { return err(issue("http-forward-protocol", span.start)) }
     }
-    if slots[19].start >= 0 && (!multi || !allow6) { return err(issue("dns6-ipv6-opt-in", slots[19].start)) }
-    if (slots[13].start >= 0) != (slots[14].start >= 0 || slots[19].start >= 0) {
-        return err(issue("dns-config-pair", 0))
+    if !ruleMode {
+        try loadDnsAliases(text, slots, listen, multi, allow6, &routing, &aliases)
+        routing.hostAliases = aliases
     }
-    if slots[13].start >= 0 {
-        let spec = try dnsSpec(text, slots[13], listen, routing)
-        try addHostAliases(text, slots[14], routing.targets, true, false, multi, &aliases)
-        try addHostAliases(text, slots[19], routing.targets, true, true, multi, &aliases)
-        routing.dnsPort = spec.port
-        routing.dnsTimeoutMs = spec.timeoutMs
-    }
-    routing.hostAliases = aliases
     let ingress = try credentials(text, slots[16])
     var inbounds: Vec[Inbound] = []
     if named { inbounds = try parseInbounds(text, slots[21], allow6, routing, policy.idleMs) }

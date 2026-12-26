@@ -2,7 +2,7 @@ name: Proxy Linux CI
 
 on:
   push:
-    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging]
+    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging]
   pull_request:
     branches: [main]
 
@@ -70,13 +70,13 @@ jobs:
           "$YAVO" build --project yavo.json --entry proxy -o out/yavo-proxy 2>&1 | tee "$EVIDENCE/build.txt"
           "$YAVO" build app/main.yv --release -o out/yavo-proxy-release 2>&1 | tee "$EVIDENCE/build-release.txt"
           sha256sum out/yavo-proxy-release | cut -d' ' -f1 | tee "$EVIDENCE/tested-release-sha256.txt"
-      - name: All 20 real loopback protocol, routing and pressure regressions
+      - name: All 21 real loopback protocol, routing and pressure regressions
         run: |
           set -euo pipefail
           EVIDENCE="$RUNNER_TEMP/proxy-evidence"
           suites=(loopback socks5_loopback config_loopback pressure_loopback admission_loopback
                   udp_loopback https_loopback routes_loopback sessions_loopback host_aliases_loopback
-                  http_forward_loopback dns_loopback endpoints_loopback auth_loopback ipv6_loopback dns6_loopback udp_v2_loopback inbounds_loopback outbounds_loopback tls_config_reject)
+                  http_forward_loopback dns_loopback endpoints_loopback auth_loopback ipv6_loopback dns6_loopback udp_v2_loopback inbounds_loopback outbounds_loopback tls_config_reject route_rules_loopback)
           for profile in debug release; do
             binary=out/yavo-proxy
             if [[ "$profile" == release ]]; then binary=out/yavo-proxy-release; fi
@@ -84,6 +84,26 @@ jobs:
               python3 -B "tests/$suite.py" "$binary" | tee "$EVIDENCE/$profile-$suite.json"
             done
           done
+      - name: Optional independent Linux documentation-address namespace capability
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/proxy-evidence"
+          set +e
+          python3 -B tests/route_rules_netns.py out/yavo-proxy-release > "$E/rule-netns.json" 2> "$E/rule-netns.stderr"
+          result=$?
+          set -e
+          cat "$E/rule-netns.json" "$E/rule-netns.stderr"
+          # Only explicit pre-workload environmental refusal may be recorded
+          # as unavailable, never a protocol or application test failure.
+          if [[ "$result" == 77 ]]; then
+            python3 -B -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["status"]=="unavailable" and r["checks"]==0' "$E/rule-netns.json"
+            echo "Documentation-address namespace NOT VERIFIED (runner capability)" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$result" != 0 ]]; then
+            exit "$result"
+          else
+            python3 -B -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["status"]=="passed" and r["checks"]==4 and r["binary_sha256"]==open(sys.argv[2]).read().strip() and r["namespace"]["only_interface"]=="lo" and r["namespace"]["no_default_route"] and r["namespace"]["namespace_different_from_parent"]' "$E/rule-netns.json" "$E/tested-release-sha256.txt"
+            echo "Independent documentation-address namespace: 4 checks passed (not an external network)" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Verify required test inventory and binary identity
         run: |
           set -euo pipefail

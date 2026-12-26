@@ -377,6 +377,8 @@ def smoke(found, info, temp, evidence=None):
             actual = json.loads(proc.stdout)
             require(actual["status"] == "passed" and actual["checks"] == len(actual["cases"]) == gate.COUNTS[suite],
                     f"extracted {suite} gate failed")
+            if suite == "route_rules_loopback":
+                require(actual["binary_sha256"] == info["binary_sha256"], "extracted rule suite ran wrong binary")
             extracted_cases[suite] = actual["cases"]
             additions[suite] = actual["checks"]
         extracted_count = gate.verify_extracted(extracted_cases)

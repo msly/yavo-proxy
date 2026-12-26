@@ -16,6 +16,7 @@ SPECS = {
     "tls_outbounds_reject": ("outbounds-reject-release.json", "outbounds-reject-san.json", 2),
     "tls_mixed_loopback": ("mixed-release.json", "mixed-san.json", 4),
     "tls_graceful_loopback": ("graceful-release.json", "graceful-san.json", 4),
+    "tls_route_rules_loopback": ("rules-release.json", "rules-san.json", 2),
 }
 BASE_CASE_SHA256 = "db86b171719a043cec721a43834a77f59533f30c6f9019511c9448402736cc9a"
 NEW_CASE_SHA256 = "307d62adb5b0a56fefde823913743ff054a362d8136d3b5ed153a96669b7ba8e"
@@ -23,7 +24,9 @@ P21_CASE_SHA256 = "c4411c6376d59d34db37918586c8e9406c31d34b6e2ebf1a774eb26358c7a
 MIXED_CASE_SHA256 = "388da4a22ce045d595ce09d18209d1a6be621aad1c049f668514a30712dc7120"
 P22_CASE_SHA256 = "a90683f5e998f3b90c0a8d001b30726c018f1e97096c933e317cdc48dfc53f11"
 GRACEFUL_CASE_SHA256 = "ca3124486ab58ee3263feb8481e59bd648e504067606b67e403afa56c93ae184"
-CASE_SHA256 = "92707f62bd918bab3287be5e22ccf760430749c3a0d620799bae9b170d833c35"
+P23_CASE_SHA256 = "92707f62bd918bab3287be5e22ccf760430749c3a0d620799bae9b170d833c35"
+RULE_CASE_SHA256 = "50b47e47bf5822dc6899518df203664b14d568913576d8130d9407d2a41ed213"
+CASE_SHA256 = "2fe97720cc6c87f6aebc51f827af9a71b06fc4d1421e82db040e7463ad87cee3"
 NATIVE_SIGNAL_EXPECTED = {
     "status":"passed", "cycles":32, "mask_unchanged_after_drop":True,
     "dispositions_unchanged":True, "worker_inherits_mask":True,
@@ -54,12 +57,14 @@ def validate_cases(cases):
         len(cases[s]) == spec[2] and len(set(cases[s])) == spec[2] and
         all(isinstance(name, str) for name in cases[s])
         for s, spec in SPECS.items()), "incomplete TLS suite inventory")
-    require(case_hash({k:v for k,v in cases.items() if k not in ("tls_outbounds_reject","tls_mixed_loopback","tls_graceful_loopback")}) == BASE_CASE_SHA256 and
+    require(case_hash({k:v for k,v in cases.items() if k not in ("tls_outbounds_reject","tls_mixed_loopback","tls_graceful_loopback","tls_route_rules_loopback")}) == BASE_CASE_SHA256 and
             case_hash({"tls_outbounds_reject":cases["tls_outbounds_reject"]}) == NEW_CASE_SHA256 and
-            case_hash({k:v for k,v in cases.items() if k not in ("tls_mixed_loopback","tls_graceful_loopback")}) == P21_CASE_SHA256 and
+            case_hash({k:v for k,v in cases.items() if k not in ("tls_mixed_loopback","tls_graceful_loopback","tls_route_rules_loopback")}) == P21_CASE_SHA256 and
             case_hash({"tls_mixed_loopback":cases["tls_mixed_loopback"]}) == MIXED_CASE_SHA256 and
-            case_hash({k:v for k,v in cases.items() if k!="tls_graceful_loopback"}) == P22_CASE_SHA256 and
+            case_hash({k:v for k,v in cases.items() if k not in ("tls_graceful_loopback","tls_route_rules_loopback")}) == P22_CASE_SHA256 and
             case_hash({"tls_graceful_loopback":cases["tls_graceful_loopback"]}) == GRACEFUL_CASE_SHA256 and
+            case_hash({k:v for k,v in cases.items() if k!="tls_route_rules_loopback"}) == P23_CASE_SHA256 and
+            case_hash({"tls_route_rules_loopback":cases["tls_route_rules_loopback"]}) == RULE_CASE_SHA256 and
             case_hash(cases) == CASE_SHA256, "TLS case names or order drift")
 
 

@@ -1,0 +1,122 @@
+// Config-only selectors. A Rule never creates or changes an authorized
+// endpoint, alias or DNS group. The resulting hop is stored on the exact
+// existing Target, and no rules are consulted in the connection hot path.
+use route
+use ip6
+
+pub struct Rule {
+    kind: int = 0 // 4=IPv4 CIDR, 6=IPv6 CIDR, 1=DNS label suffix
+    prefix: int = 0
+    ip: int = 0
+    address: Ip6
+    suffix: String = ""
+    hop: int = 0
+    offset: int = 0
+}
+
+fn scale(bits: int) -> int {
+    var n = 1
+    for i in 0..bits { n = n * 2 }
+    return n
+}
+
+// Divide unsigned 32-bit words by 2^(32-prefix); never shift by 32
+// or form a 128-bit integer. All arithmetic fits Yavo's signed wide int.
+fn wordMatches(a: int, b: int, prefix: int) -> bool {
+    let step = scale(32 - prefix)
+    return a / step == b / step
+}
+
+fn networkWord(word: int, prefix: int) -> bool {
+    return word % scale(32 - prefix) == 0
+}
+
+fn prefixWord(left: int) -> int {
+    if left < 0 { return 0 }
+    if left > 32 { return 32 }
+    return left
+}
+
+fn validNetwork6(address: Ip6, prefix: int) -> bool {
+    return networkWord(address.a, prefixWord(prefix)) &&
+        networkWord(address.b, prefixWord(prefix - 32)) &&
+        networkWord(address.c, prefixWord(prefix - 64)) &&
+        networkWord(address.d, prefixWord(prefix - 96))
+}
+
+pub fn cidr(text: str, allow6: bool, hop: int, offset: int) -> ?Rule {
+    let slash = text.find("/") ?? return none
+    if slash == 0 || slash == text.len() - 1 { return none }
+    let network = text[0..slash]
+    let prefix = route.decimal(text[slash + 1..text.len()])
+    if network.contains(":") {
+        if !allow6 || prefix < 0 || prefix > 128 { return none }
+        let address = ip6.parseAddressBits(network) ?? return none
+        // One canonical config spelling and an already masked network.
+        if ip6.text(address) != network || !validNetwork6(address, prefix) { return none }
+        return Rule{kind: 6, prefix: prefix, address: address, hop: hop, offset: offset}
+    }
+    if prefix < 0 || prefix > 32 { return none }
+    let ip = route.ipv4AddressBits(network) ?? return none
+    if !networkWord(ip, prefix) { return none }
+    return Rule{kind: 4, prefix: prefix, ip: ip, address: Ip6{}, hop: hop, offset: offset}
+}
+
+pub fn domain(text: str, hop: int, offset: int) -> ?Rule {
+    if !route.validHostname(text) { return none }
+    return Rule{kind: 1, suffix: text.toString(), address: Ip6{}, hop: hop, offset: offset}
+}
+
+pub fn sameSelector(a: Rule, b: Rule) -> bool {
+    if a.kind != b.kind || a.prefix != b.prefix { return false }
+    if a.kind == 4 { return a.ip == b.ip }
+    if a.kind == 6 { return ip6.same(a.address, b.address) }
+    return route.sameAscii(a.suffix, b.suffix)
+}
+
+fn matchesAddress(rule: Rule, target: Target) -> bool {
+    if rule.kind == 4 {
+        return target.ip != 0 && wordMatches(rule.ip, target.ip, rule.prefix)
+    }
+    if rule.kind != 6 || target.ip != 0 { return false }
+    let address = route.address6(target)
+    return wordMatches(rule.address.a, address.a, prefixWord(rule.prefix)) &&
+        wordMatches(rule.address.b, address.b, prefixWord(rule.prefix - 32)) &&
+        wordMatches(rule.address.c, address.c, prefixWord(rule.prefix - 64)) &&
+        wordMatches(rule.address.d, address.d, prefixWord(rule.prefix - 96))
+}
+
+fn matchesSuffix(host: str, suffix: str) -> bool {
+    if host.len() < suffix.len() { return false }
+    let start = host.len() - suffix.len()
+    return (start == 0 || host[start - 1] == '.') && route.sameAscii(host[start..host.len()], suffix)
+}
+
+// First declaration matching network or any configured alias wins;
+// differing first suffix hops for two aliases of this same exact endpoint
+// are an explicit configuration conflict, never a per-request override.
+// Return rule index+1, 0=no route, -1=ambiguous aliases.
+pub fn choose(rules: []Rule, target: Target, index: int, aliases: []HostAlias) -> int {
+    var winner = 0
+    for i in 0..rules.len() {
+        if matchesAddress(rules[i], target) {
+            winner = i + 1
+            break
+        }
+    }
+    var suffixHop = -1
+    for j in 0..aliases.len() {
+        let alias: &HostAlias = &aliases[j]
+        if alias.targetIndex != index { continue }
+        for i in 0..rules.len() {
+            let r: &Rule = &rules[i]
+            if r.kind == 1 && matchesSuffix(alias.host, r.suffix) {
+                if suffixHop >= 0 && suffixHop != r.hop { return -1 }
+                suffixHop = r.hop
+                if winner == 0 || i + 1 < winner { winner = i + 1 }
+                break
+            }
+        }
+    }
+    return winner
+}
