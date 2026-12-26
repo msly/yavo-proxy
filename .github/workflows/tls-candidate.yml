@@ -1,0 +1,140 @@
+name: TLS upstream candidate (opt-in Linux)
+
+on:
+  push:
+    branches: [tls-p16-net12-staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  YAVO_NATIVE_PIN: '159c6d1683340ed3db8d02ff0abf102d32f900a7'
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUTF8: '1'
+
+jobs:
+  tls-linux:
+    name: Explicit NET12 / trusted runner OpenSSL 3 / actual TLS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: proxy-src
+    steps:
+      - name: Check out proxy candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: proxy-src
+          persist-credentials: false
+      - name: Check out exact public Yavo native candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: msly/yavo
+          ref: ${{ env.YAVO_NATIVE_PIN }}
+          path: compiler-src
+          persist-credentials: false
+      - name: Verify preinstalled trusted dependency packages (no download fallback)
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/tls-evidence"
+          mkdir -m 700 "$E"
+          test "$(uname -m)" = x86_64
+          command -v gcc dpkg-query dpkg pkg-config readelf curl openssl
+          for package in libssl-dev zlib1g-dev libzstd-dev; do
+            dpkg-query -W -f='${binary:Package}\t${Version}\t${db:Status-Abbrev}\n' "$package" | tee -a "$E/debian-packages.txt"
+            test "$(dpkg-query -W -f='${db:Status-Abbrev}' "$package" | cut -c1-2)" = ii
+            dpkg -V "$package" > "$E/verify-$package.txt"
+            test ! -s "$E/verify-$package.txt"
+          done
+          pkg-config --modversion openssl zlib libzstd | tee "$E/dependency-versions.txt"
+          for archive in libssl.a libcrypto.a libz.a libzstd.a; do
+            test -f "/usr/lib/x86_64-linux-gnu/$archive"
+            test ! -L "/usr/lib/x86_64-linux-gnu/$archive"
+            dpkg-query -S "/usr/lib/x86_64-linux-gnu/$archive" | tee -a "$E/archive-owners.txt"
+          done
+      - name: Build the exact native candidate compiler from the repository seed
+        working-directory: compiler-src
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$YAVO_NATIVE_PIN"
+          export YAVO_HOME="$RUNNER_TEMP/tls-yavo-home"
+          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/tls-seed-zig-global"
+          export ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/tls-seed-zig-local"
+          mkdir -m 700 "$YAVO_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
+          python3 -B tools/seed/seed.py check | tee "$RUNNER_TEMP/tls-evidence/seed-check.txt"
+          python3 -B tools/seed/seed.py build --require-current --output "$RUNNER_TEMP/tls-compiler" | tee "$RUNNER_TEMP/tls-evidence/seed-build.txt"
+          ZIG_VERSION=$(sed -n 's/^zig_version = //p' compiler/toolchain.lock)
+          ZIG="$YAVO_HOME/toolchains/zig-x86_64-linux-$ZIG_VERSION/zig"
+          test "$("$ZIG" version)" = "$ZIG_VERSION"
+          printf 'PROXY_TLS_ZIG=%s\n' "$ZIG" >> "$GITHUB_ENV"
+          sha256sum "$ZIG" "$RUNNER_TEMP/tls-compiler/yavo" | tee "$RUNNER_TEMP/tls-evidence/build-tools-sha256.txt"
+      - name: Build TLS once using explicit, separately recorded installation
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B tools/build-tls.py --compiler "$RUNNER_TEMP/tls-compiler/yavo" \
+            --compiler-source "$GITHUB_WORKSPACE/compiler-src" --zig "$PROXY_TLS_ZIG" \
+            --archive-dir /usr/lib/x86_64-linux-gnu --include /usr/include \
+            --arch-include /usr/include/x86_64-linux-gnu --work "$RUNNER_TEMP/tls-build" \
+            --trusted-installation --doc-dir /usr/share/doc --common-licenses /usr/share/common-licenses \
+            | tee "$RUNNER_TEMP/tls-evidence/build.json"
+      - name: Real TLS 1.2/1.3 SOCKS5 upstream product gate
+        run: |
+          set -euo pipefail
+          python3 -B tests/tls_upstream_loopback.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" | tee "$RUNNER_TEMP/tls-evidence/release.json"
+      - name: Independent actual generated C and shim sanitizer gate
+        run: |
+          set -euo pipefail
+          python3 -B tools/check-tls-sanitized.py --compiler "$RUNNER_TEMP/tls-compiler/yavo" \
+            --compiler-source "$GITHUB_WORKSPACE/compiler-src" --zig "$PROXY_TLS_ZIG" \
+            --include /usr/include --arch-include /usr/include/x86_64-linux-gnu --cc /usr/bin/gcc \
+            --build "$RUNNER_TEMP/tls-build" --work "$RUNNER_TEMP/tls-san" | tee "$RUNNER_TEMP/tls-evidence/san-build.json"
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            python3 -B tests/tls_upstream_loopback.py "$RUNNER_TEMP/tls-san/proxy-tls-san" | tee "$RUNNER_TEMP/tls-evidence/san.json"
+          python3 -B - "$RUNNER_TEMP/tls-evidence" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1]); rel=json.loads((p/'release.json').read_text()); san=json.loads((p/'san.json').read_text()); build=json.loads((p/'san-build.json').read_text())
+          assert rel['status']==san['status']=='passed' and rel['checks']==san['checks']==17 and rel['cases']==san['cases']
+          assert rel['binary_sha256']==build['source_binary_sha256'] and san['binary_sha256']==build['sanitized_binary_sha256']
+          PY
+      - name: Package the same actual tested TLS binary and verify fresh extraction
+        run: |
+          set -euo pipefail
+          python3 -B tools/package-tls-local.py --build "$RUNNER_TEMP/tls-build" \
+            --receipt "$RUNNER_TEMP/tls-evidence/release.json" --compiler-source "$GITHUB_WORKSPACE/compiler-src" \
+            --doc-dir /usr/share/doc --common-licenses /usr/share/common-licenses --output "$RUNNER_TEMP/tls-package" \
+            | tee "$RUNNER_TEMP/tls-evidence/package.json"
+          archives=("$RUNNER_TEMP/tls-package"/yavo-proxy-tls-linux-x86_64-*.tar.gz)
+          test "${#archives[@]}" = 1
+          python3 -B tools/smoke-tls-package.py "${archives[0]}" "$RUNNER_TEMP/tls-package/SHA256SUMS" \
+            --work "$RUNNER_TEMP/tls-extracted" | tee "$RUNNER_TEMP/tls-evidence/extracted.json"
+      - name: Upload actually tested TLS owner-use candidate (not a Release)
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: proxy-tls-candidate-linux-x86_64-${{ github.sha }}
+          path: ${{ runner.temp }}/tls-package/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Keep original receipts even on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: proxy-tls-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/tls-evidence/
+            ${{ runner.temp }}/tls-compiler/receipt.json
+            ${{ runner.temp }}/tls-build/*.stdout
+            ${{ runner.temp }}/tls-build/*.stderr
+            ${{ runner.temp }}/tls-build/dependency-lock.json
+            ${{ runner.temp }}/tls-build/build-receipt.json
+            ${{ runner.temp }}/tls-san/*.stdout
+            ${{ runner.temp }}/tls-san/*.stderr
+            ${{ runner.temp }}/tls-san/sanitize-receipt.json
+            ${{ runner.temp }}/tls-extracted/smoke.stdout
+            ${{ runner.temp }}/tls-extracted/smoke.stderr
+          if-no-files-found: warn
+          retention-days: 14

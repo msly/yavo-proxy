@@ -23,7 +23,7 @@ curl --noproxy '' --proxytunnel -x http://127.0.0.1:18081 http://127.0.0.1:18080
 
 ## 离线构建
 
-`native/tls-lock.json` 固定 Linux x86-64、Yavo NET11 源码/树、锁定 Zig 0.17.1、安装物 OpenSSL 3.5.10、zlib 1.3.1、zstd 1.5.7 的头/归档哈希与安装版权文档哈希；版本依据实际安装头和 pkg-config。没有引入生产 Python（以下脚本是构建、测试和打包工具）。从明确受信来源获得同一编译器和安装物，不从源码注入命令、任意 flags 或下载脚本。脚本在指定新的私有目录一次完成并记录实际输入与产物：
+`native/tls-lock.json` 固定 Linux x86-64、Yavo NET12 源码/树、锁定 Zig 0.17.1、安装物 OpenSSL 3.5.10、zlib 1.3.1、zstd 1.5.7 的头/归档哈希与安装版权文档哈希；版本依据实际安装头和 pkg-config。没有引入生产 Python（以下脚本是构建、测试和打包工具）。从明确受信来源获得同一编译器和安装物，不从源码注入命令、任意 flags 或下载脚本。脚本在指定新的私有目录一次完成并记录实际输入与产物：
 
 ```sh
 python3 -B tools/build-tls.py --compiler /trusted/path/yavo \
@@ -34,7 +34,7 @@ python3 -B tools/build-tls.py --compiler /trusted/path/yavo \
 python3 -B tests/tls_upstream_loopback.py /private/new-build/yavo-proxy-tls
 ```
 
-目标 runner 与本机字节一致不是跨机器复现的必要条件，但不能伪造一致。当前固定 profile 特意拒绝不同安装物，编译 shim 检查 3.5.10，运行时再次检查头/实际库版本一致。锁是已安装产物记录，不是官方源码 tarball 哈希或完整可重建工具链镜像。没有默认 TLS CI：不把当前只验证普通入口的 CI 称为 TLS 验收。下一独立 opt-in workflow 应从精确已验 NET11 源码和官方项目锁构建编译器，显式选择目标 runner 的受信 OpenSSL 3.x 安装物；先证明所用 API 和目标 ABI 可用，建立独立版本/头/归档/许可证记录，并检查头和运行库一致。差异版本只在独立 profile 中经过编译和真实17组、消毒及包解包门后方可承认支持，不因系统缺库而搜索/下载未知依赖或回退明文。之后可固定可信官方源码及其验证签名/完整性或使用已审核依赖镜像。当前没有目标 runner 的实际安装物与 TLS 结果，故只提供本机锁定路径、未启用远端 workflow。
+目标 runner 与本机字节一致不是跨机器复现的必要条件，但不能伪造一致。默认固定 profile 仍拒绝不同安装物，shim 限 OpenSSL 3，运行时检查头与实际静态库精确版本相同。独立显式 `--trusted-installation --doc-dir /usr/share/doc --common-licenses /usr/share/common-licenses` 选项记录当前受信安装物的真实头、归档、版权文件哈希及版本，不自动回退到它。构建完成再次校验头和已复制归档；这不是对恶意并发修改的沙箱。锁仅代表已安装产物，不是官方源码 tarball 或完整工具链镜像。独立 opt-in workflow `.github/workflows/tls-candidate.yml` 只在明确 staging 分支推送或显式手动运行，使用固定 NET12 源码、项目锁定 Zig；核对 runner 预装的 Debian/Ubuntu 包和实际归档，无依赖下载/安装兜底。实际TLS17组、消毒17组及同一 Release 包提取17组全部成功才上传候选包；普通CI不变。如果没有相应开发依赖、版本不一致或结果失败，workflow 明确失败。目标 CI 尚需真实通过才能宣称支持不同安装物；后续可固定官方源码及其验证签名/完整性或经过审核的依赖镜像。
 
 ## 产物和许可
 

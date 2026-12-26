@@ -1,7 +1,7 @@
 {
   "profile": "experimental-linux-x86_64-static-openssl",
-  "yavo_commit": "c3f39ced6b325db1dc0dec8155141ec5aaa2ca56",
-  "yavo_tree": "c17c9fe9725d20aabc5708dea4c9b9b28f79ff8b",
+  "yavo_commit": "159c6d1683340ed3db8d02ff0abf102d32f900a7",
+  "yavo_tree": "8815b5c25b1dfff0744c176482a9ca23c2c8874e",
   "zig_version": "0.17.1",
   "zig_sha256": "58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b",
   "openssl_version": "3.5.10",
@@ -62,5 +62,9 @@
     "GPL-1": "49c007bafb5ad6dd9f9d4dae4d3ac0461975498150c05d684c551f0914ab486c",
     "GPL-2": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6"
   },
-  "version_evidence": "Installed public header macros and pkg-config outputs; exact local archive bytes, not an official upstream source archive or a reproducible cross-runner package revision."
+  "version_evidence": "Installed public header macros and pkg-config outputs; exact local archive bytes, not an official upstream source archive or a reproducible cross-runner package revision.",
+  "version_headers_sha256": {
+    "zlib.h": "55190843e28bfeb23d0fc1afb7d067f4443462b42ad81515cc80872da71c95bf",
+    "zstd.h": "9b4bc8245565c98ccfc61c07749928b57e7c0f6fddb0530c4f6aa1971893d88b"
+  }
 }

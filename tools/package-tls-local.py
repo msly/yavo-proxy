@@ -12,7 +12,7 @@ from importlib import import_module
 
 builder = import_module("build-tls")
 ROOT = builder.ROOT
-require, sha, git, LOCK = builder.require, builder.sha, builder.git, builder.LOCK
+require, sha, git = builder.require, builder.sha, builder.git
 
 
 def dump(value):
@@ -21,6 +21,7 @@ def dump(value):
 
 def main(a):
     build = json.loads((a.build/"build-receipt.json").read_text())
+    LOCK = builder.load_build_dependencies(a.build,build)
     receipt = json.loads(a.receipt.read_text())
     binpath = a.build/"yavo-proxy-tls"
     identity = sha(binpath)
@@ -31,7 +32,6 @@ def main(a):
             len(set(receipt["cases"]))==17, "tested binary identity or test gate mismatch")
     require(build["application_commit"]==git(ROOT,"rev-parse","HEAD") and
             not build["application_tracked_dirty"] and not git(ROOT,"status","--porcelain") and
-            build["lock_sha256"]==sha(ROOT/"native/tls-lock.json") and
             build["dependency_lock"]==LOCK, "source or lock drift")
     require(all(sha(ROOT/k)==v for k,v in build["application_inputs"].items()),
             "application input drift")
@@ -44,7 +44,10 @@ def main(a):
     interpreter=re.findall(r"Requesting program interpreter: ([^\]]+)\]",elf)
     versions=sorted(set(re.findall(r"GLIBC_[0-9]+(?:\.[0-9]+)+",elf)),
                     key=lambda v:tuple(map(int,v[6:].split("."))))
-    require(libs and len(interpreter)==1 and versions,"missing ELF dependency evidence")
+    data=binpath.read_bytes()
+    require(data[:6]==b"\x7fELF\x02\x01" and int.from_bytes(data[18:20],"little")==62 and
+            libs and set(libs)<={"libc.so.6","ld-linux-x86-64.so.2"} and
+            interpreter==["/lib64/ld-linux-x86-64.so.2"] and versions, "unexpected ELF dependency or architecture")
     components=[]
     for name,v in LOCK["dependency_metadata"].items():
         components.append({"name":name,"version":v["version"],"source":v["source"],
@@ -70,7 +73,7 @@ def main(a):
       "tls-upstream.json":(ROOT/"configs/tls-upstream.json").read_bytes(),
       "LICENSE-NOTICE.txt":(ROOT/"LICENSE-NOTICE.txt").read_bytes()+b"\nTLS candidate: statically linked OpenSSL/zlib/zstd; local copyright records and referenced common license texts are in licenses/. The original ordinary-package dependency statement does not describe this separate TLS profile.\n",
       "LICENSE-YAVO.txt":(a.compiler_source/"LICENSE").read_bytes(),
-      "TLS-LOCK.json":(ROOT/"native/tls-lock.json").read_bytes(),
+      "TLS-LOCK.json":(a.build/"dependency-lock.json").read_bytes(),
       "BUILD-INFO.json":dump(build),"TEST-RECEIPT.json":dump(receipt),
       "SBOM.json":dump(sbom),"ELF-DEPENDENCIES.txt":elf.encode(),
     }

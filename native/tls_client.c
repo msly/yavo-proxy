@@ -10,8 +10,8 @@
 #include <openssl/x509v3.h>
 #include <openssl/err.h>
 
-#if OPENSSL_VERSION_MAJOR != 3 || OPENSSL_VERSION_MINOR != 5 || OPENSSL_VERSION_PATCH != 10
-#error P16 TLS build requires the explicitly locked OpenSSL 3.5.10 headers
+#if OPENSSL_VERSION_MAJOR != 3
+#error P16 TLS requires an explicitly trusted OpenSSL major 3 installation
 #endif
 
 enum { BIO_CAP = 65536, CHUNK = 8192, WIRE = 16384 };

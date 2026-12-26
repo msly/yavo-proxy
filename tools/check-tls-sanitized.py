@@ -17,13 +17,13 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location("builder",ROOT/"tools/build-tls.py")
 builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
-LOCK=builder.LOCK
 
 
 def main(a):
     # Use the precise successful native build's input copies, not a different
     # program or unverified compiler snapshot.
     receipt=json.loads((a.build/"build-receipt.json").read_text())
+    LOCK=builder.load_build_dependencies(a.build,receipt)
     builder.require(receipt["status"]=="built" and receipt["compiler_source"]==LOCK["yavo_commit"] and
                     receipt["compiler_binary_sha256"]==builder.sha(a.compiler) and
                     receipt["binary_sha256"]==builder.sha(a.build/"yavo-proxy-tls"),"build receipt mismatch")
@@ -32,8 +32,7 @@ def main(a):
                     not builder.git(a.compiler_source,"status","--porcelain","--untracked-files=no"),"compiler source drift")
     builder.require(builder.sha(a.zig)==LOCK["zig_sha256"] and
                     subprocess.check_output([a.zig,"version"],text=True).strip()==LOCK["zig_version"],"wrong Zig")
-    builder.header_tree(a.include,LOCK["headers"]["include"])
-    builder.header_tree(a.arch_include,LOCK["headers"]["arch_include"])
+    builder.verify_dependency_headers(a,LOCK)
     for name,h in receipt["application_inputs"].items():
         original=ROOT/name
         saved=a.build/("tls_client.c" if name=="native/tls_client.c" else name)
@@ -89,7 +88,7 @@ def main(a):
     result={"status":"built","scope":"independent actual generated C + shim ASan/UBSan; precompiled foreign libraries not instrumented",
             "original_main_sha256":hashlib.sha256(original.encode()).hexdigest(),
             "temporary_emitter_main_sha256":builder.sha(main),"emitter_sha256":builder.sha(emitter),
-            "source_binary_sha256":receipt["binary_sha256"],"generated_c_sha256":builder.sha(generated),
+            "source_binary_sha256":receipt["binary_sha256"],"dependency_lock_sha256":receipt["input_dependency_lock_sha256"],"generated_c_sha256":builder.sha(generated),
             "sanitized_binary_sha256":builder.sha(a.work/"proxy-tls-san")}
     (a.work/"sanitize-receipt.json").write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
     print(json.dumps(result,sort_keys=True,indent=2))
