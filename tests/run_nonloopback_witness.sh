@@ -41,7 +41,12 @@ printf '%s\n' "$routes" | perl -MJSON::PP -0777 -ne '$a=decode_json($_);die "def
 routes=$(ip -j -6 route show table all)
 printf '%s\n' "$routes" | perl -MJSON::PP -0777 -ne '$a=decode_json($_);die "default IPv6 route\n" if grep {($_->{dst}//"") eq "default"} @$a'
 printf 'verified private only-lo namespace and no default routes (documentation addresses)\n' >&2
-exec "$2" "$3" "$1"
+# Keep this verified inner shell as the fixture's direct parent in this
+# same namespace; do not exec across the user namespace and then try to
+# read the outer parent's /proc entries.
+inner_result=0
+"$2" "$3" "$1" || inner_result=$?
+exit "$inner_result"
 INNER
 test "$(readlink /proc/self/ns/net)" = "$parent"
 printf 'temporary namespace exited; parent namespace unchanged\n' >&2

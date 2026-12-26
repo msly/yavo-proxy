@@ -21,7 +21,7 @@ sh /private/extracted/fixture/run_nonloopback_witness.sh \
 ```
 
 wrapper 必须在新的无 sudo user+net namespace 里通过仅 lo、没有
-默认路由的验证。只在该空间配置 RFC5737 与 IPv6 文档地址；任何能力
+默认路由的验证。只在该空间配置 RFC5737 与 IPv6 文档地址；验证后的内层 shell 保持为夹具的同 namespace 直接父进程，C 在绑定前独立确认 parent/self 归属及 getifaddrs 仅 lo 和全部八个预期 IP（含127/::1）。不读取跨 user namespace 的外层父进程 /proc 项。首次跨 user namespace 父链接验证返回 errno13、0项，原失败回执保留；R1 不重试该禁止读取。任何能力
 失败停止，退出后 namespace 销毁，父 namespace 不变。不要直接运行夹具
 的内部入口，不在宿主网卡或公网服务执行此测试。要求 `unshare`、`ip`、
 `timeout`、Perl core JSON::PP；不要求服务器上的编译器或 Python。

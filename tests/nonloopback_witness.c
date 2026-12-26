@@ -8,6 +8,8 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -339,14 +341,46 @@ static void verify_namespace(const char *parent) {
     char current[128],ancestor[128],proc[64];
     ssize_t n=readlink("/proc/self/ns/net",current,sizeof current-1);
     MUST(n>0 && n<(ssize_t)sizeof current-1);current[n]=0;
-    // The wrapper supplies the outer namespace and checks the direct
-    // child namespace before any address setup. Refuse a matching namespace.
+    // The outer wrapper captured its own namespace before unshare and the
+    // inner shell verified a different namespace and no default routes.
+    // Keep that shell alive as our SAME-namespace parent. Never read the
+    // outer parent across the user namespace boundary.
     MUST(strcmp(parent,current)!=0 && !strncmp(parent,"net:[",5));
     int z=snprintf(proc,sizeof proc,"/proc/%ld/ns/net",(long)getppid());
     MUST(z>0&&z<(int)sizeof proc);
     n=readlink(proc,ancestor,sizeof ancestor-1);
     MUST(n>0&&n<(ssize_t)sizeof ancestor-1);ancestor[n]=0;
-    MUST(!strcmp(parent,ancestor));
+    MUST(!strcmp(current,ancestor));
+    // Independently verify the actual namespace's interface and exact
+    // address inventory before binding any test or proxy socket. An
+    // arbitrary string cannot turn a normal host into an allowed fixture.
+    Endpoint expected[]={
+        ep(AF_INET,"127.0.0.1",0),
+        ep(AF_INET,"192.0.2.1",0),ep(AF_INET,"192.0.2.2",0),ep(AF_INET,"192.0.2.9",0),
+        ep(AF_INET6,"::1",0),
+        ep(AF_INET6,"2001:db8::1",0),ep(AF_INET6,"2001:db8::2",0),ep(AF_INET6,"2001:db8::9",0)
+    };
+    struct ifaddrs *all=NULL;
+    MUST(getifaddrs(&all)==0);
+    unsigned seen=0;
+    for(struct ifaddrs *it=all;it;it=it->ifa_next) {
+        MUST(it->ifa_name && !strcmp(it->ifa_name,"lo") && (it->ifa_flags&IFF_LOOPBACK));
+        if(!it->ifa_addr)continue;
+        int af=it->ifa_addr->sa_family;
+        if(af==AF_PACKET)continue;
+        MUST(af==AF_INET || af==AF_INET6);
+        Endpoint e={.af=af};
+        if(af==AF_INET)memcpy(e.ip,&((struct sockaddr_in *)it->ifa_addr)->sin_addr,4);
+        else memcpy(e.ip,&((struct sockaddr_in6 *)it->ifa_addr)->sin6_addr,16);
+        unsigned bit=0;
+        for(size_t i=0;i<sizeof expected/sizeof expected[0];i++) {
+            if(eq(e,expected[i])){bit=1u<<i;break;}
+        }
+        MUST(bit && !(seen&bit));
+        seen|=bit;
+    }
+    freeifaddrs(all);
+    MUST(seen==0xffu);
 }
 int main(int argc,char **argv) {
     if(argc==2&&!strcmp(argv[1],"--selftest")) {
@@ -407,7 +441,7 @@ int main(int argc,char **argv) {
     stop_proxy();
     MUST(checks==15);
     close(fa);close(fb);close(fd);close(f6);close(f7);close(fd6);close(fo);close(fw);close(ha);close(hb);
-    printf("{\"status\":\"passed\",\"checks\":15,\"same_port_documentation_targets\":true,\"direct_ipv4_ipv6\":true,"
+    printf("{\"status\":\"passed\",\"checks\":15,\"same_namespace_direct_parent\":true,\"exact_only_lo_address_inventory\":true,\"same_port_documentation_targets\":true,\"direct_ipv4_ipv6\":true,"
            "\"exact_alpha_beta_socks5\":true,\"alias_numeric_same_endpoint\":true,\"actual_socks_bound\":true,"
            "\"bidirectional_exact_bytes_and_eof\":true,\"selected_hop_refuses_no_fallback\":true,\"same_cidr_unlisted_denied\":true,"
            "\"exact_routes_original_v2\":true,\"wrong_authority_denied\":true,\"v1_loopback_only\":true,\"child_fd_limit\":12,\"scope\":\"temporary private Linux namespace; documentation addresses only, no real external network or TUN\"}\n");
