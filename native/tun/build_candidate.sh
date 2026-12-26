@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Explicit checkout and compiler supplied by the caller; no download/install here.
 set -euo pipefail
-test "$#" = 3
+test "$#" = 3 || test "$#" = 4
+mode="${4:-tcp}"
+case "$mode" in tcp|udp-source-baseline|udp-source-candidate) ;; *) exit 2;; esac
 H=$(realpath "$1")
 Z=$(realpath "$2")
 B=$(realpath "$3")
@@ -61,6 +63,10 @@ for rel,(repo,commit) in pins.items():
     assert hashlib.sha1(f"blob {len(top)}\0".encode()+top).hexdigest()==expected
 (p/"SOURCE-MANIFEST.json").write_text(json.dumps({"upstream_version":"2.21.0","repositories":repos,"files":sorted(records,key=lambda x:x["path"]),"license_files":sorted(licenses)},indent=2,sort_keys=True)+"\n")
 PY
+if test "$mode" = udp-source-candidate; then
+  python3 -B native/tun/patch_udp_source.py "$H" "$P"
+  cp "$P/UPSTREAM-UDP-PATCH.diff" "$P/UPSTREAM-UDP-PATCH.json" "$E/"
+fi
 # The actual upstream static target, with a locked baseline compiler for
 # every source and all transitive static archives, including assembler.
 make -C "$H" -j2 V=1 CC="$Z cc -target x86_64-linux-musl" \
@@ -73,7 +79,18 @@ for archive in "${libraries[@]}"; do test -s "$archive"; done
   -o "$P/yavo-proxy-tun" > "$E/helper-build.stdout" 2> "$E/helper-build.stderr"
 "$Z" cc -target x86_64-linux-musl -std=c17 -Wall -Wextra -Werror -O2 -s -static \
   tests/tun_tcp_witness.c -o "$P/tun-tcp-witness" > "$E/fixture-build.stdout" 2> "$E/fixture-build.stderr"
-for binary in yavo-proxy-tun tun-tcp-witness; do
+binaries=(yavo-proxy-tun tun-tcp-witness)
+if test "$mode" != tcp; then
+  "$Z" cc -target x86_64-linux-musl -std=c17 -Wall -Wextra -Werror -O2 -s -static \
+    -I "$H/src/core/include" -I "$H/third-part/hev-task-system/include" tests/hev_udp_client_witness.c \
+    -Wl,--start-group "${libraries[@]}" -Wl,--end-group -pthread -o "$P/hev-udp-client-witness" \
+    > "$E/udp-client-build.stdout" 2> "$E/udp-client-build.stderr"
+  binaries+=(hev-udp-client-witness)
+  cp tests/hev_udp_client_witness.c tests/hev_udp_source_witness.pl tests/run_hev_udp_source.sh \
+    native/tun/patch_udp_source.py native/tun/UDP-COMPAT.md "$P/"
+  chmod 700 "$P/hev-udp-client-witness" "$P/run_hev_udp_source.sh"
+fi
+for binary in "${binaries[@]}"; do
   readelf -h -l -d "$P/$binary" > "$E/$binary.elf"
   grep -q 'Advanced Micro Devices X86-64' "$E/$binary.elf"
   if grep -Eq 'INTERP|\(NEEDED\)' "$E/$binary.elf"; then exit 1; fi
@@ -95,10 +112,11 @@ cp "$(dirname "$Z")/LICENSE" "$P/LICENSE-ZIG.txt"
 cp "$(dirname "$Z")/lib/libc/musl/COPYRIGHT" "$P/COPYRIGHT-MUSL.txt"
 cp "$E/"*.elf "$E/selftest.json" "$E/fd-guard.stdout" "$E/fd-guard.stderr" "$E/ns-guard.stdout" "$E/ns-guard.stderr" "$P/"
 chmod 700 "$P/yavo-proxy-tun" "$P/tun-tcp-witness" "$P/run_tun_tcp_witness.sh" "$P/build_candidate.sh"
-python3 -B - "$P" "$E" "$Z" "${libraries[@]}" <<'PY'
+python3 -B - "$mode" "$P" "$E" "$Z" "${libraries[@]}" <<'PY'
 import hashlib,json,os,subprocess,sys
 from pathlib import Path
-p,e,z,*libs=map(Path,sys.argv[1:])
+mode=sys.argv[1]
+p,e,z,*libs=map(Path,sys.argv[2:])
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 assert json.loads((e/"selftest.json").read_text())["status"]=="passed"
 assert json.loads((e/"ns-guard.stdout").read_text())=={"status":"failed","checks":0}
@@ -110,6 +128,14 @@ receipt={"status":"built","scope":"static x86-64 baseline musl candidate; argume
          "artifacts":{n:{"sha256":sha(p/n),"bytes":(p/n).stat().st_size} for n in ["yavo-proxy-tun","tun-tcp-witness"]},
          "static_no_INTERP_no_NEEDED":True,
          "build_commands":["make -j2 V=1 CC='zig cc -target x86_64-linux-musl' PP='zig cc -target x86_64-linux-musl' AR='zig ar' STRIP=true static","zig cc -target x86_64-linux-musl -std=c17 -Wall -Wextra -Werror -O2 -s -static -I UPSTREAM/src hev_runner.c -Wl,--start-group LOCKED_STATIC_ARCHIVES -Wl,--end-group -pthread","zig cc -target x86_64-linux-musl -std=c17 -Wall -Wextra -Werror -O2 -s -static tun_tcp_witness.c"]}
+if mode!="tcp":
+ receipt["variant"]=mode
+ receipt["scope"]="actual locked static Hev UDP source/relay compatibility fixture; native comparison required, no production TUN UDP claim"
+ receipt["artifacts"]["hev-udp-client-witness"]={"sha256":sha(p/"hev-udp-client-witness"),"bytes":(p/"hev-udp-client-witness").stat().st_size}
+ receipt["build_commands"].append("zig cc -target x86_64-linux-musl -std=c17 -Wall -Wextra -Werror -O2 -s -static -I CORE/include -I TASK/include hev_udp_client_witness.c -Wl,--start-group LOCKED_STATIC_ARCHIVES -Wl,--end-group -pthread")
+ if mode=="udp-source-candidate":
+  receipt["source_patch_sha256"]=sha(p/"UPSTREAM-UDP-PATCH.diff")
+  receipt["source_patch_manifest_sha256"]=sha(p/"UPSTREAM-UDP-PATCH.json")
 (p/"BUILD-INFO.json").write_text(json.dumps(receipt,indent=2,sort_keys=True)+"\n")
 (e/"build-receipt.json").write_text(json.dumps(receipt,indent=2,sort_keys=True)+"\n")
 with (p/"SHA256SUMS").open("w") as f:
@@ -119,6 +145,7 @@ PY
 (cd "$P"; sha256sum -c SHA256SUMS > "$E/members.sha256-check")
 commit=$(git rev-parse --short=12 HEAD)
 name="tun-tcp-candidate-linux-x86_64-$commit.tar.gz"
+if test "$mode" != tcp; then name="$mode-linux-x86_64-$commit.tar.gz"; fi
 tar -czf "$B/package/$name" -C "$B/package" fixture
 (cd "$B/package"; sha256sum "$name" > SHA256SUMS)
 cat "$E/build-receipt.json" "$B/package/SHA256SUMS"

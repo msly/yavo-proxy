@@ -1,0 +1,115 @@
+name: Linux mature UDP source compatibility (isolated baseline and candidate)
+on:
+  push:
+    branches: [proxy-p27-udp-source-staging]
+permissions:
+  contents: read
+env:
+  TOOLCHAIN_SOURCE: 'bd761b564bec48729dc22a3157fea4eb7ac9fa0b'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [udp-source-baseline, udp-source-candidate]
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out test-only candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out exact locked toolchain installer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: msly/yavo
+          ref: ${{ env.TOOLCHAIN_SOURCE }}
+          path: .ci-yavo
+          persist-credentials: false
+      - name: Install only verified locked Zig (no compiler bootstrap)
+        working-directory: .ci-yavo
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$TOOLCHAIN_SOURCE"
+          export YAVO_HOME="$RUNNER_TEMP/witness-yavo"
+          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/witness-zig-global"
+          export ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/witness-zig-local"
+          mkdir -m700 "$YAVO_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
+          printf 'YAVO_HOME=%s\nZIG_GLOBAL_CACHE_DIR=%s\nZIG_LOCAL_CACHE_DIR=%s\n' "$YAVO_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" >> "$GITHUB_ENV"
+          python3 -B tools/seed/seed.py install-zig
+          version=$(sed -n 's/^zig_version = //p' compiler/toolchain.lock)
+          zig="$YAVO_HOME/toolchains/zig-x86_64-linux-$version/zig"
+          test "$version" = 0.17.1
+          test "$("$zig" version)" = "$version"
+          printf '%s  %s\n' '58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b' "$zig" | sha256sum -c -
+          printf 'WITNESS_ZIG=%s\n' "$zig" >> "$GITHUB_ENV"
+      - name: Check out locked heiher/hev-socks5-tunnel
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: heiher/hev-socks5-tunnel
+          ref: 74a76b9eca60f34b72f333f8664d353a0c9adf20
+          path: .ci-hev
+          persist-credentials: false
+          submodules: false
+      - name: Check out locked heiher/hev-socks5-core
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: heiher/hev-socks5-core
+          ref: d9c3901151692cd890f4a441f84d7c9cdb84540a
+          path: .ci-hev/src/core
+          persist-credentials: false
+          submodules: false
+      - name: Check out locked heiher/hev-task-system
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: heiher/hev-task-system
+          ref: 9d9ecaeda89b063111def23cce37c4737a5c177d
+          path: .ci-hev/third-part/hev-task-system
+          persist-credentials: false
+          submodules: false
+      - name: Check out locked heiher/lwip
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: heiher/lwip
+          ref: 8115cd6150ab32500db3d4d8bd8ad7ec6648534c
+          path: .ci-hev/third-part/lwip
+          persist-credentials: false
+          submodules: false
+      - name: Check out locked heiher/yaml
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: heiher/yaml
+          ref: 0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11
+          path: .ci-hev/third-part/yaml
+          persist-credentials: false
+          submodules: false
+      - name: Build exact static dependency and independent helper with locked baseline target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          B="$RUNNER_TEMP/tun-tcp"
+          mkdir -m700 "$B"
+          bash native/tun/build_candidate.sh .ci-hev "$WITNESS_ZIG" "$B" "${{ matrix.variant }}"
+      - name: Upload static candidate for separate native namespace verification
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tun-udp-${{ matrix.variant }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/tun-tcp/package/*.tar.gz
+            ${{ runner.temp }}/tun-tcp/package/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve original static build and refused guard receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tun-udp-evidence-${{ matrix.variant }}-${{ github.sha }}
+          path: ${{ runner.temp }}/tun-tcp/evidence/
+          if-no-files-found: warn
+          retention-days: 14
