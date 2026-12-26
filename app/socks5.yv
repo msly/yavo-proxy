@@ -4,6 +4,7 @@ use route
 use udp_assoc
 use outbound
 use auth
+use ip6
 
 // Method selection is exclusive: configured authentication MUST NOT
 // negotiate NO AUTH even when the client offers it alongside USER/PASS.
@@ -81,6 +82,14 @@ pub fn requestCode(head: []byte, address: []byte, allowed: []int, routing: Route
         if target.port == 0 { return rejection(2) }
         return Decision{code: 0, port: target.port, dnsIndex: target.dnsIndex, targetIndex: target.targetIndex}
     }
+    if atyp == 4 {
+        if !routing.ipv6 { return rejection(8) }
+        let ip = ip6.wire(address, 0) ?? return rejection(2)
+        let requested = int(address[16]) * 256 + int(address[17])
+        let selected = route.select6(routing, ip, requested)
+        if selected.port == 0 { return rejection(2) }
+        return Decision{code: 0, port: selected.port, targetIndex: selected.targetIndex}
+    }
     if atyp != 1 { return rejection(8) }
     let requested = int(address[4]) * 256 + int(address[5])
     let resolved = route.selectNumeric(allowed, routing, route.wireIp(address, 0), requested)
@@ -122,9 +131,30 @@ pub fn boundReply(ip: str, port: int) -> Vec[byte] ! tcp.Error {
 
 // Direct success reports our actual local endpoint; chained success relays
 // the upstream server's validated BND endpoint, not the intervening TCP socket.
-fn tunnelReply(tunnel: Tunnel) -> Vec[byte] ! tcp.Error {
-    if tunnel.boundPort != 0 { return boundReply(route.ipText(tunnel.boundIp), tunnel.boundPort) }
+pub fn boundReply6(ip: Ip6, port: int) -> Vec[byte] ! tcp.Error {
+    if !ip6.valid(ip) || port < 1 || port > 65535 { return err(.InvalidArgument) }
+    var msg: Vec[byte] = [5, 0, 0, 4]
+    ip6.appendWire(ip, &msg)
+    msg.push(byte(port / 256))
+    msg.push(byte(port % 256))
+    return msg
+}
+
+fn tunnelReply(tunnel: Tunnel, allow6: bool) -> Vec[byte] ! tcp.Error {
+    if let bound = tunnel.bound {
+        if bound.ip == 0 {
+            if !allow6 { return err(.InvalidArgument) }
+            return boundReply6(route.address6(bound), bound.port)
+        }
+        return boundReply(route.ipText(bound.ip), bound.port)
+    }
     let bound = try net.localEndpoint(tunnel.peer)
+    if allow6 {
+        if let colon = bound.ip.find(":") {
+            let ip = ip6.parse(bound.ip) ?? return err(.InvalidArgument)
+            return boundReply6(ip, bound.port)
+        }
+    }
     return boundReply(bound.ip, bound.port)
 }
 
@@ -199,7 +229,7 @@ pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budg
         fail(client, 1)
         return
     }
-    let response = tunnelReply(tunnel) catch _ {
+    let response = tunnelReply(tunnel, routing.ipv6) catch _ {
         fail(client, 1)
         return
     }

@@ -1,3 +1,5 @@
+use ip6
+
 // The allowed list belongs to the operator. Return the actual member of
 // that list, never an arbitrary port assembled directly into a dial target.
 pub fn selectPort(ports: []int, requested: int) -> int {
@@ -130,9 +132,29 @@ pub struct Target {
     ip: int = 0
     port: int = 0
     chained: bool = false
+    a6: int = 0
+    b6: int = 0
+    c6: int = 0
+    d6: int = 0
+}
+
+pub fn address6(target: Target) -> Ip6 {
+    return Ip6{a: target.a6, b: target.b6, c: target.c6, d: target.d6}
+}
+
+pub fn target6(ip: Ip6, port: int) -> Target {
+    return Target{a6: ip.a, b6: ip.b, c6: ip.c, d6: ip.d, port: port}
 }
 
 pub fn numericTarget(authority: str) -> Target {
+    if authority.startsWith("[") {
+        let close = authority.find("]") ?? return Target{}
+        if close < 2 || close + 2 >= authority.len() || authority[close + 1] != ':' { return Target{} }
+        let address = ip6.parse(authority[1..close]) ?? return Target{}
+        let port = decimal(authority[close + 2..authority.len()])
+        if port < 1 || port > 65535 { return Target{} }
+        return target6(address, port)
+    }
     let colon = authority.find(":") ?? return Target{}
     let ip = ipv4(authority[0..colon])
     let port = decimal(authority[colon + 1..authority.len()])
@@ -141,7 +163,13 @@ pub fn numericTarget(authority: str) -> Target {
 }
 
 pub fn targetKey(target: Target) -> String {
+    if target.ip == 0 { return format("[${ip6.text(address6(target))}]:${target.port}") }
     return format("${ipText(target.ip)}:${target.port}")
+}
+
+pub fn addressText(target: Target) -> String {
+    if target.ip == 0 { return ip6.text(address6(target)) }
+    return ipText(target.ip)
 }
 
 // 1-based identity into an immutable normalized endpoint table.
@@ -151,6 +179,19 @@ pub fn targetIndex(targets: []Target, ip: int, port: int) -> int {
         if targets[i].ip == ip && targets[i].port == port { return i + 1 }
     }
     return 0
+}
+
+pub fn targetIndex6(targets: []Target, ip: Ip6, port: int) -> int {
+    if !ip6.valid(ip) || port < 1 || port > 65535 { return 0 }
+    for i in 0..targets.len() {
+        if targets[i].ip == 0 && targets[i].port == port && ip6.same(address6(targets[i]), ip) { return i + 1 }
+    }
+    return 0
+}
+
+pub fn targetIndexOf(targets: []Target, target: Target) -> int {
+    if target.ip == 0 { return targetIndex6(targets, address6(target), target.port) }
+    return targetIndex(targets, target.ip, target.port)
 }
 
 pub fn legacyTargets(ports: []int) -> Vec[Target] {
@@ -172,6 +213,7 @@ pub struct HostAlias {
 pub struct RoutePlan {
     targets: Vec[Target] = []
     multiAddress: bool = false
+    ipv6: bool = false
     upstreamPort: int = 0
     upstreamTargets: Vec[int] = []
     hostAliases: Vec[HostAlias] = []
@@ -202,6 +244,13 @@ pub fn selectNumeric(allowed: []int, plan: RoutePlan, ip: int, port: int) -> Sel
     return Selection{}
 }
 
+pub fn select6(plan: RoutePlan, ip: Ip6, port: int) -> Selection {
+    if !plan.ipv6 { return Selection{} }
+    let index = targetIndex6(plan.targets, ip, port)
+    if index == 0 { return Selection{} }
+    return Selection{port: plan.targets[index - 1].port, targetIndex: index}
+}
+
 pub fn selectNamed(allowed: []int, plan: RoutePlan, host: str, requested: int) -> Selection {
     for i in 0..plan.hostAliases.len() {
         let a: &HostAlias = &plan.hostAliases[i]
@@ -218,12 +267,27 @@ pub fn selectNamed(allowed: []int, plan: RoutePlan, host: str, requested: int) -
 
 pub fn selectAuthority(allowed: []int, plan: RoutePlan, authority: str) -> Selection {
     let numeric = numericTarget(authority)
-    if numeric.port != 0 { return selectNumeric(allowed, plan, numeric.ip, numeric.port) }
+    if numeric.port != 0 {
+        if numeric.ip == 0 { return select6(plan, address6(numeric), numeric.port) }
+        return selectNumeric(allowed, plan, numeric.ip, numeric.port)
+    }
     if plan.hostAliases.len() == 0 { return Selection{} }
     let requested = hostnamePort(authority)
     if requested == 0 { return Selection{} }
     let colon = authority.find(":") ?? return Selection{}
     return selectNamed(allowed, plan, authority[0..colon], requested)
+}
+
+// CONNECT Host and authority must identify the same port/address. Keep
+// legacy equality for existing forms; only enabled bracketed IPv6 may
+// compare by numeric identity instead of equivalent hextet spelling.
+pub fn sameAuthority(a: str, b: str, allow6: bool) -> bool {
+    if sameAscii(a, b) { return true }
+    if !allow6 || !a.startsWith("[") || !b.startsWith("[") { return false }
+    let left = numericTarget(a)
+    let right = numericTarget(b)
+    return left.port != 0 && left.port == right.port && left.ip == 0 && right.ip == 0 &&
+        ip6.same(address6(left), address6(right))
 }
 
 // Compatibility inspectors for frozen v1 tests. Never the network path.

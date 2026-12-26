@@ -1,0 +1,65 @@
+use ip6
+use route
+use config
+use protocol
+use socks5
+
+fn matchesCanonical(input: str, want: str) -> bool {
+    let parsed = ip6.parse(input) ?? return false
+    assert(ip6.text(parsed) == want)
+    let round = ip6.parse(want) ?? return false
+    assert(ip6.same(parsed, round))
+    var wire: Vec[byte] = [42]
+    ip6.appendWire(parsed, &wire)
+    assert(wire.len() == 17)
+    let decoded = ip6.wire(wire, 1) ?? return false
+    return ip6.same(decoded, parsed)
+}
+
+fn canonical(input: str, want: str) { assert(matchesCanonical(input, want)) }
+
+fn main() {
+    canonical("::1", "::1")
+    canonical("0:0:0:0:0:0:0:1", "::1")
+    canonical("2001:0DB8:0:0:0:ff00:0042:8329", "2001:db8::ff00:42:8329")
+    canonical("2001:db8:0:0:1:0:0:1", "2001:db8::1:0:0:1")
+    canonical("2001:db8:1:2:3:4:0:1", "2001:db8:1:2:3:4:0:1")
+    canonical("2001:db8::", "2001:db8::")
+    canonical("2001:db8:a:b:c:d:e:f", "2001:db8:a:b:c:d:e:f")
+    for bad in ["", ":", "::", "::2", ":::1", "1::2::3", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9",
+        "1:2:3:4::5:6:7:8", "2001:db8::12345", "2001:db8::g", "::1%lo", "[::1]", "::ffff:127.0.0.1",
+        "::ffff:7f00:1", "0:0:0:0:0:ffff:7f00:1", "fe80::1", "febf::1", "ff02::1", " ::1", "::1\0"] {
+        if let value = ip6.parse(bad) { assert(false) }
+    }
+    let doc = "{\"version\":2,\"protocol\":\"http\",\"listenPort\":0,\"listenIp\":\"::1\",\"ipv6\":true,\"timeoutMs\":1000,\"httpForward\":true,\"targets\":[\"127.0.0.1:6281\",\"[::1]:6281\"],\"routes\":{\"127.0.0.1:6281\":\"direct\",\"[::1]:6281\":\"direct\"},\"hostAliases\":{\"[::1]:6281\":\"named.test:443\"}}"
+    let c = config.parse(doc) catch _ { panic("IPv6 config") }
+    assert(c.listenV6 && c.routing.ipv6 && c.routing.targets.len() == 2)
+    assert(route.selectAuthority(c.targetPorts, c.routing, "127.0.0.1:6281").targetIndex == 1)
+    assert(route.selectAuthority(c.targetPorts, c.routing, "[0:0:0:0:0:0:0:1]:6281").targetIndex == 2)
+    assert(route.selectAuthority(c.targetPorts, c.routing, "named.TEST:443").targetIndex == 2)
+    assert(route.selectAuthority(c.targetPorts, c.routing, "[::1]:6282").port == 0)
+    assert(route.selectAuthority(c.targetPorts, c.routing, "::1:6281").port == 0)
+    let good = protocol.checkHead("CONNECT [::1]:6281 HTTP/1.1\r\nHost: [0:0:0:0:0:0:0:1]:6281\r\n\r\n", c.targetPorts, c.routing, true)
+    assert(good.code == 200 && good.targetIndex == 2)
+    let mismatch = protocol.checkHead("CONNECT [::1]:6281 HTTP/1.1\r\nHost: 127.0.0.1:6281\r\n\r\n", c.targetPorts, c.routing, true)
+    assert(mismatch.code == 403)
+    let forwarded = protocol.checkHead("GET http://[0:0:0:0:0:0:0:1]:6281/q?a=1 HTTP/1.1\r\nHost: [::1]:6281\r\n\r\n", c.targetPorts, c.routing, true)
+    assert(forwarded.code == 200 && forwarded.targetIndex == 2 && forwarded.forward)
+    assert(forwarded.request.startsWith("GET /q?a=1 HTTP/1.1\r\nHost: [0:0:0:0:0:0:0:1]:6281\r\n"))
+    // Authorization of a non-loopback numeric address is configuration
+    // only here: this pure test never opens it or a system resolver.
+    let extDoc = "{\"version\":2,\"protocol\":\"http\",\"listenPort\":0,\"ipv6\":true,\"timeoutMs\":1000,\"httpForward\":true,\"targets\":[\"[2001:db8::1]:443\",\"[::1]:80\"],\"routes\":{\"[2001:db8::1]:443\":\"direct\",\"[::1]:80\":\"direct\"}}"
+    let ext = config.parse(extDoc) catch _ { panic("numeric config") }
+    assert(route.selectAuthority(ext.targetPorts, ext.routing, "[2001:0DB8::1]:443").targetIndex == 1)
+    let implied = protocol.checkHead("GET http://[::1]/ HTTP/1.1\r\nHost: [0:0:0:0:0:0:0:1]:80\r\n\r\n", ext.targetPorts, ext.routing, true)
+    assert(implied.code == 200 && implied.targetIndex == 2)
+    let h: Vec[byte] = [5, 1, 0, 4]
+    let a: Vec[byte] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 24, 137]
+    assert(socks5.requestCode(h, a, c.targetPorts, c.routing).targetIndex == 2)
+    let legacy = RoutePlan{}
+    assert(socks5.requestCode(h, a, c.targetPorts, legacy).code == 8)
+    let bound = socks5.boundReply6(ip6.loopback(), 6281) catch _ { panic("IPv6 BND") }
+    assert(bound.len() == 22 && bound[0] == 5 && bound[1] == 0 && bound[2] == 0 && bound[3] == 4)
+    for i in 0..18 { assert(bound[i + 4] == a[i]) }
+    println("IPv6 identity, canonical text, wire, HTTP and SOCKS protocol contracts passed")
+}

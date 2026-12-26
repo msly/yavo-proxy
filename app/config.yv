@@ -1,10 +1,12 @@
 use std/{input, json}
 use route
 use auth
+use ip6
 
 pub struct Config {
     targetPorts: Vec[int]
     listenPort: int
+    listenV6: bool = false
     timeoutMs: int
     socks: bool
     maxDispatchMs: int = 0
@@ -78,7 +80,7 @@ fn targetPorts(text: str, span: JsonSpan, listen: int) -> Vec[int] ! ConfigError
 // Root JSON scanner already validates the full array. Only string
 // elements whose decoded value is a canonical numeric endpoint can pass.
 // A literal non-delimiter comma inside a string cannot be a valid endpoint.
-fn addEndpoint(text: str, a: int, b: int, listen: int, targets: inout Vec[Target]) -> () ! ConfigError {
+fn addEndpoint(text: str, a: int, b: int, listen: int, allow6: bool, listen6: bool, targets: inout Vec[Target]) -> () ! ConfigError {
     if targets.len() == targetLimit() { return err(issue("too-many-targets", a)) }
     var start = a
     var end = b
@@ -87,15 +89,17 @@ fn addEndpoint(text: str, a: int, b: int, listen: int, targets: inout Vec[Target
     if start == end { return err(issue("target-address", start)) }
     let value = try stringAt(text, JsonSpan{start: start, end: end})
     let target = route.numericTarget(value)
-    if target.port == 0 { return err(issue("target-address", start)) }
-    if target.ip == route.loopbackIp() && target.port == listen {
-        return err(issue("listener-target-conflict", start))
+    if target.port == 0 || (target.ip == 0 && (!allow6 || route.targetKey(target) != value)) {
+        return err(issue("target-address", start))
     }
-    if route.targetIndex(targets, target.ip, target.port) != 0 { return err(issue("duplicate-target", start)) }
+    let local = (!listen6 && target.ip == route.loopbackIp()) ||
+        (listen6 && target.ip == 0 && ip6.same(route.address6(target), ip6.loopback()))
+    if local && target.port == listen { return err(issue("listener-target-conflict", start)) }
+    if route.targetIndexOf(targets, target) != 0 { return err(issue("duplicate-target", start)) }
     targets.push(target)
 }
 
-fn explicitTargets(text: str, span: JsonSpan, listen: int) -> Vec[Target] ! ConfigError {
+fn explicitTargets(text: str, span: JsonSpan, listen: int, allow6: bool, listen6: bool) -> Vec[Target] ! ConfigError {
     if text[span.start] != '[' { return err(issue("expected-target-array", span.start)) }
     let end = span.end - 1
     var start = span.start + 1
@@ -104,11 +108,11 @@ fn explicitTargets(text: str, span: JsonSpan, listen: int) -> Vec[Target] ! Conf
     var targets: Vec[Target] = []
     for i in start..end {
         if text[i] == ',' {
-            try addEndpoint(text, start, i, listen, &targets)
+            try addEndpoint(text, start, i, listen, allow6, listen6, &targets)
             start = i + 1
         }
     }
-    try addEndpoint(text, start, end, listen, &targets)
+    try addEndpoint(text, start, end, listen, allow6, listen6, &targets)
     return targets
 }
 
@@ -166,8 +170,8 @@ fn targetKeys(allowed: []Target, multi: bool) -> Vec[String] {
 }
 
 fn routePlan(text: str, upstream: JsonSpan, mapping: JsonSpan, listen: int,
-    targets: sink Vec[Target], multi: bool) -> RoutePlan ! ConfigError {
-    var plan = RoutePlan{targets: targets, multiAddress: multi}
+    targets: sink Vec[Target], multi: bool, allow6: bool) -> RoutePlan ! ConfigError {
+    var plan = RoutePlan{targets: targets, multiAddress: multi, ipv6: allow6}
     if mapping.start < 0 {
         // Explicit v2 requires one route for every endpoint, even direct.
         if upstream.start >= 0 { return err(issue("missing-routes", upstream.start)) }
@@ -224,6 +228,9 @@ fn addHostAliases(text: str, span: JsonSpan, allowed: []Target, dns: bool, multi
         after = next
         let pos = absoluteSpan(span, parts[index])
         let value = try stringAt(text, pos)
+        // Only the already implemented A-query contract. Static aliases
+        // may select an IPv6 endpoint, but no DNS AAAA or A-to-v6 fallback.
+        if dns && allowed[index].ip == 0 { return err(issue("dns-ipv6-unsupported", pos.start)) }
         let requested = route.hostnamePort(value)
         if requested == 0 { return err(issue("host-alias-authority", pos.start)) }
         let colon = value.find(":") ?? return err(issue("host-alias-authority", pos.start))
@@ -310,7 +317,7 @@ fn credentials(text: str, span: JsonSpan) -> Credentials ! ConfigError {
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString()]
     let slots = json.selectObjectStrict(text, keys, 2) catch e { return err(issue(e.code, e.offset)) }
     for i in 0..4 {
         if slots[i].start < 0 { return err(issue("missing-key", 0)) }
@@ -331,10 +338,27 @@ pub fn parse(text: str) -> Config ! ConfigError {
     if protocol != "http" && protocol != "socks5" { return err(issue("protocol", slots[1].start)) }
     let listen = try numberAt(text, slots[2].start, slots[2].end, 0, 65535)
     let ms = try numberAt(text, slots[3].start, slots[3].end, 50, 60000)
+    var allow6 = false
+    var listen6 = false
+    if slots[17].start >= 0 {
+        let span = slots[17]
+        if !multi { return err(issue("ipv6-v2-only", span.start)) }
+        let spelling = text[span.start..span.end]
+        if spelling == "true" { allow6 = true } else if spelling != "false" {
+            return err(issue("expected-bool", span.start))
+        }
+    }
+    if slots[18].start >= 0 {
+        let span = slots[18]
+        if !multi || !allow6 { return err(issue("listen-ipv6-opt-in", span.start)) }
+        let ip = try stringAt(text, span)
+        if ip != "::1" && ip != "127.0.0.1" { return err(issue("listen-ip", span.start)) }
+        listen6 = ip == "::1"
+    }
     var ports: Vec[int] = []
     var targets: Vec[Target] = []
     if multi {
-        targets = try explicitTargets(text, slots[15], listen)
+        targets = try explicitTargets(text, slots[15], listen, allow6, listen6)
     } else {
         let ip = try stringAt(text, slots[4])
         if ip != "127.0.0.1" { return err(issue("target-ip", slots[4].start)) }
@@ -357,7 +381,7 @@ pub fn parse(text: str) -> Config ! ConfigError {
         if udp && protocol != "socks5" { return err(issue("udp-protocol", span.start)) }
         if udp && multi { return err(issue("udp-v2-unsupported", span.start)) }
     }
-    var routing = try routePlan(text, slots[8], slots[9], listen, targets, multi)
+    var routing = try routePlan(text, slots[8], slots[9], listen, targets, multi, allow6)
     if udp && routing.upstreamPort != 0 { return err(issue("udp-upstream-unsupported", slots[7].start)) }
     let policy = try tcpSession(text, slots[10], ms)
     if udp && policy.idleMs != 0 { return err(issue("udp-tcp-session-unsupported", slots[10].start)) }
@@ -385,7 +409,7 @@ pub fn parse(text: str) -> Config ! ConfigError {
     }
     routing.hostAliases = aliases
     let ingress = try credentials(text, slots[16])
-    return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch, udpAssociate: udp, httpForward: httpForward,
+    return Config{targetPorts: ports, listenPort: listen, listenV6: listen6, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch, udpAssociate: udp, httpForward: httpForward,
         tcpIdleMs: policy.idleMs, tcpMaxSessionMs: policy.maxSessionMs, routing: routing, credentials: ingress}
 }
 

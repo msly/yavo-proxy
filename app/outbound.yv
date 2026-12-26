@@ -2,44 +2,56 @@ use std/{net, tcp}
 use route
 use relay
 use dns
+use ip6
 
 pub struct Tunnel {
     peer: Stream
     // Zero port means direct: query peer.localEndpoint. A chained success
-    // carries the trusted upstream's validated IPv4 BND identity.
-    boundIp: int = 0
-    boundPort: int = 0
-}
-
-struct Bound {
-    ip: int
-    port: int
+    // carries the trusted upstream's validated numeric BND identity.
+    bound: ?Target = none
 }
 
 fn loopback(port: int) -> Endpoint {
     return Endpoint{ip: "127.0.0.1".toString(), port: port}
 }
 
-fn handshake(peer: Stream, destination: Target, end: int, multi: bool) -> Bound ! tcp.Error {
+fn handshake(peer: Stream, destination: Target, end: int, multi: bool, allow6: bool) -> Target ! tcp.Error {
     let greet: Vec[byte] = [5, 1, 0]
     try net.write(peer, greet, try relay.remaining(end))
     let selected = try relay.readExact(peer, 2, end)
     if selected[0] != 5 || selected[1] != 0 { return err(.InvalidArgument) }
 
     let ip = destination.ip
-    let connect: Vec[byte] = [5, 1, 0, 1, byte(ip / 16777216), byte(ip / 65536 % 256), byte(ip / 256 % 256), byte(ip % 256), byte(destination.port / 256), byte(destination.port % 256)]
+    var connect: Vec[byte] = [5, 1, 0]
+    if ip == 0 {
+        if !allow6 || !ip6.valid(route.address6(destination)) { return err(.InvalidArgument) }
+        connect.push(4)
+        ip6.appendWire(route.address6(destination), &connect)
+    } else {
+        for b in [byte(1), byte(ip / 16777216), byte(ip / 65536 % 256), byte(ip / 256 % 256), byte(ip % 256)] {
+            connect.push(b)
+        }
+    }
+    connect.push(byte(destination.port / 256))
+    connect.push(byte(destination.port % 256))
     try net.write(peer, connect, try relay.remaining(end))
     let header = try relay.readExact(peer, 4, end)
-    if header[0] != 5 || header[1] != 0 || header[2] != 0 || header[3] != 1 {
-        return err(.InvalidArgument)
+    if header[0] != 5 || header[1] != 0 || header[2] != 0 { return err(.InvalidArgument) }
+    if header[3] == 4 && allow6 {
+        let addr = try relay.readExact(peer, 18, end)
+        let actual6 = ip6.wire(addr, 0) ?? return err(.InvalidArgument)
+        let port = int(addr[16]) * 256 + int(addr[17])
+        if port == 0 { return err(.InvalidArgument) }
+        return route.target6(actual6, port)
     }
+    if header[3] != 1 { return err(.InvalidArgument) }
     let addr = try relay.readExact(peer, 6, end)
     let bound = int(addr[4]) * 256 + int(addr[5])
     let actualIp = route.wireIp(addr, 0)
     if bound == 0 || !route.validIp(actualIp) || (!multi && actualIp != route.loopbackIp()) {
         return err(.InvalidArgument)
     }
-    return Bound{ip: actualIp, port: bound}
+    return Target{ip: actualIp, port: bound}
 }
 
 fn resolve(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> int ! tcp.Error {
@@ -57,7 +69,7 @@ fn resolve(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> int ! tcp
         if member.dns && member.requestedPort == a.requestedPort && route.sameAscii(member.host, a.host) {
             if member.targetIndex < 1 || member.targetIndex > routing.targets.len() { return err(.InvalidArgument) }
             let target = routing.targets[member.targetIndex - 1]
-            if target.port != port { return err(.InvalidArgument) }
+            if target.port != port || !route.validIp(target.ip) { return err(.InvalidArgument) }
             ips.push(target.ip)
         }
     }
@@ -72,9 +84,12 @@ fn resolve(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> int ! tcp
 pub fn connect(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> Tunnel ! tcp.Error {
     let selected = try resolve(routing, index, dnsIndex, end)
     let target = routing.targets[selected - 1]
-    if !route.validIp(target.ip) || target.port < 1 || target.port > 65535 { return err(.InvalidArgument) }
+    if target.port < 1 || target.port > 65535 { return err(.InvalidArgument) }
+    if target.ip == 0 {
+        if !routing.ipv6 || !ip6.valid(route.address6(target)) { return err(.InvalidArgument) }
+    } else if !route.validIp(target.ip) { return err(.InvalidArgument) }
     if !target.chained {
-        let peer = try net.connect(Endpoint{ip: route.ipText(target.ip), port: target.port}, try relay.remaining(end))
+        let peer = try net.connect(Endpoint{ip: route.addressText(target), port: target.port}, try relay.remaining(end))
         return Tunnel{peer: peer}
     }
     let hop = routing.upstreamPort
@@ -82,6 +97,6 @@ pub fn connect(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> Tunne
         return err(.InvalidArgument)
     }
     let peer = try net.connect(loopback(hop), try relay.remaining(end))
-    let bound = try handshake(peer, target, end, routing.multiAddress)
-    return Tunnel{peer: peer, boundIp: bound.ip, boundPort: bound.port}
+    let bound = try handshake(peer, target, end, routing.multiAddress, routing.ipv6)
+    return Tunnel{peer: peer, bound: bound}
 }

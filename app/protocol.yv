@@ -93,7 +93,15 @@ fn contentLength(text: str) -> int {
 // HTTP absolute-form accepts the default port 80 only in this mode. Build
 // one full authority for authorization/Host comparison, not a dial address.
 // The original authority is retained when reconstructing the outbound Host.
-fn httpAuthority(text: str) -> ?String {
+fn httpAuthority(text: str, allow6: bool) -> ?String {
+    if text.startsWith("[") {
+        if !allow6 { return none }
+        var value = text.toString()
+        if text.endsWith("]") { value.push(":80") }
+        let target = route.numericTarget(value)
+        if target.port == 0 || target.ip != 0 { return none }
+        return route.targetKey(target)
+    }
     let colon = text.find(":") ?? text.len()
     if colon == 0 { return none }
     for i in 0..colon {
@@ -150,11 +158,11 @@ struct HttpTarget {
     resource: String
 }
 
-fn absoluteTarget(text: str) -> ?HttpTarget {
+fn absoluteTarget(text: str, allow6: bool) -> ?HttpTarget {
     if text.len() < 8 || !route.sameAscii(text[0..7], "http://") { return none }
     var at = 7
     while at < text.len() && text[at] != '/' && text[at] != '?' { at += 1 }
-    let key = httpAuthority(text[7..at]) ?? return none
+    let key = httpAuthority(text[7..at], allow6) ?? return none
     let tail = text[at..text.len()]
     if !safeResource(tail) { return none }
     var resource = String{}
@@ -208,7 +216,7 @@ pub fn checkAuthenticatedHead(head: str, allowed: []int, routing: RoutePlan, for
     let forwarding = method != "CONNECT"
     if forwarding && (!forwardEnabled || (method != "GET" && method != "HEAD")) { return reject(405) }
     var uri = HttpTarget{authorityEnd: 0, key: String{}, resource: String{}}
-    if forwarding { uri = absoluteTarget(target) ?? return reject(400) }
+    if forwarding { uri = absoluteTarget(target, routing.ipv6) ?? return reject(400) }
 
     var sawHost = false
     var hostMatches = false
@@ -250,9 +258,9 @@ pub fn checkAuthenticatedHead(head: str, allowed: []int, routing: RoutePlan, for
             if sawHost { return reject(400) }
             sawHost = true
             if forwarding {
-                if let key = httpAuthority(value.trim()) { hostMatches = route.sameAscii(key, uri.key) }
+                if let key = httpAuthority(value.trim(), routing.ipv6) { hostMatches = route.sameAscii(key, uri.key) }
             } else {
-                hostMatches = route.sameAscii(value.trim(), target)
+                hostMatches = route.sameAuthority(value.trim(), target, routing.ipv6)
             }
         }
         // Keep legacy CONNECT's exact no-framing contract. Forward mode

@@ -1,0 +1,149 @@
+// A parsed IPv6 address is a value, not a hostname or a socket.
+// Four bounded unsigned 32-bit words in Yavo's wide signed int.
+pub struct Ip6 {
+    a: int = 0
+    b: int = 0
+    c: int = 0
+    d: int = 0
+}
+
+pub fn same(x: Ip6, y: Ip6) -> bool {
+    return x.a == y.a && x.b == y.b && x.c == y.c && x.d == y.d
+}
+
+pub fn loopback() -> Ip6 { return Ip6{d: 1} }
+
+pub fn valid(ip: Ip6) -> bool {
+    for word in [ip.a, ip.b, ip.c, ip.d] {
+        if word < 0 || word > 4294967295 { return false }
+    }
+    // No scope IDs, link-local, multicast, IPv4-mapped or obsolete
+    // IPv4-compatible aliases. The only low-32-bit exception is ::1.
+    let first = ip.a / 65536
+    if first >= 65280 || (first >= 65152 && first <= 65215) { return false }
+    if ip.a == 0 && ip.b == 0 {
+        if ip.c == 0 { return ip.d == 1 }
+        if ip.c == 65535 { return false }
+    }
+    return true
+}
+
+fn hex(b: byte) -> int {
+    if b >= '0' && b <= '9' { return int(b) - 48 }
+    if b >= 'a' && b <= 'f' { return int(b) - 87 }
+    if b >= 'A' && b <= 'F' { return int(b) - 55 }
+    return -1
+}
+
+fn group(part: str, words: inout Vec[int]) -> bool {
+    if part.len() < 1 || part.len() > 4 || words.len() >= 8 { return false }
+    var n = 0
+    for i in 0..part.len() {
+        let digit = hex(part[i])
+        if digit < 0 { return false }
+        n = n * 16 + digit
+    }
+    words.push(n)
+    return true
+}
+
+fn groups(part: str, words: inout Vec[int]) -> bool {
+    if part.len() == 0 { return true }
+    var start = 0
+    for i in 0..part.len() {
+        if part[i] == ':' {
+            if !group(part[start..i], &words) { return false }
+            start = i + 1
+        }
+    }
+    return group(part[start..part.len()], &words)
+}
+
+// Pure, bounded hextet grammar. At most one :: expands at least one
+// group. No dotted tail, whitespace, brackets, zone, DNS or percent escape.
+pub fn parse(text: str) -> ?Ip6 {
+    if text.len() < 2 || text.len() > 39 { return none }
+    var words: Vec[int] = []
+    if let at = text.find("::") {
+        var tail: Vec[int] = []
+        if !groups(text[0..at], &words) || !groups(text[at + 2..text.len()], &tail) { return none }
+        if words.len() + tail.len() >= 8 { return none }
+        let gap = 8 - words.len() - tail.len()
+        for i in 0..gap { words.push(0) }
+        for word in tail { words.push(word) }
+    } else {
+        if !groups(text, &words) || words.len() != 8 { return none }
+    }
+    let ip = Ip6{a: words[0] * 65536 + words[1], b: words[2] * 65536 + words[3],
+        c: words[4] * 65536 + words[5], d: words[6] * 65536 + words[7]}
+    if !valid(ip) { return none }
+    return ip
+}
+
+fn wireWord(bytes: []byte, at: int) -> int {
+    return int(bytes[at]) * 16777216 + int(bytes[at + 1]) * 65536 + int(bytes[at + 2]) * 256 + int(bytes[at + 3])
+}
+
+pub fn wire(bytes: []byte, at: int) -> ?Ip6 {
+    if at < 0 || at > bytes.len() || bytes.len() - at < 16 { return none }
+    let ip = Ip6{a: wireWord(bytes, at), b: wireWord(bytes, at + 4),
+        c: wireWord(bytes, at + 8), d: wireWord(bytes, at + 12)}
+    if !valid(ip) { return none }
+    return ip
+}
+
+pub fn appendWire(ip: Ip6, bytes: inout Vec[byte]) {
+    for word in [ip.a, ip.b, ip.c, ip.d] {
+        bytes.push(byte(word / 16777216))
+        bytes.push(byte(word / 65536 % 256))
+        bytes.push(byte(word / 256 % 256))
+        bytes.push(byte(word % 256))
+    }
+}
+
+fn appendHex(value: int, out: inout String) {
+    let digits = "0123456789abcdef"
+    var started = false
+    for scale in [4096, 256, 16, 1] {
+        let d = value / scale % 16
+        if d != 0 || started || scale == 1 {
+            out.push(digits[d..d + 1])
+            started = true
+        }
+    }
+}
+
+// RFC 5952-style lower hex, first longest zero run, never one zero.
+// One spelling for config route keys; wire/request comparisons use words.
+pub fn text(ip: Ip6) -> String {
+    let groups = [ip.a / 65536, ip.a % 65536, ip.b / 65536, ip.b % 65536,
+        ip.c / 65536, ip.c % 65536, ip.d / 65536, ip.d % 65536]
+    var begin = -1
+    var length = 1
+    var at = 0
+    while at < 8 {
+        if groups[at] != 0 {
+            at += 1
+            continue
+        }
+        let start = at
+        while at < 8 && groups[at] == 0 { at += 1 }
+        if at - start > length {
+            begin = start
+            length = at - start
+        }
+    }
+    var out = String{}
+    var i = 0
+    while i < 8 {
+        if i == begin {
+            out.push("::")
+            i += length
+            continue
+        }
+        if i > 0 && (begin < 0 || i != begin + length) { out.push(":") }
+        appendHex(groups[i], &out)
+        i += 1
+    }
+    return out
+}
