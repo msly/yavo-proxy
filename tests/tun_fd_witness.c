@@ -100,12 +100,14 @@ static void run_ip(char *const args[]){
     if(p==0){execv("/usr/sbin/ip",args);execv("/sbin/ip",args);_exit(127);}
     wait_exit(p);
 }
-static void ip_addresses(void){
+static void ip_addresses(bool observe){
     char *lo[]={"ip","link","set","dev","lo","up",NULL};
+    char *addrgen[]={"ip","link","set","dev",TUN_NAME,"addrgenmode","none",NULL};
     char *link[]={"ip","link","set","dev",TUN_NAME,"mtu","1500","up",NULL};
     char *addr[]={"ip","addr","add",SRC "/32","dev",TUN_NAME,NULL};
     char *route[]={"ip","route","add",DST "/32","dev",TUN_NAME,"src",SRC,NULL};
-    run_ip(lo);run_ip(link);run_ip(addr);run_ip(route);
+    run_ip(lo);if(!observe)run_ip(addrgen);
+    run_ip(link);run_ip(addr);run_ip(route);
 }
 static struct sockaddr_in endpoint(const char *ip,uint16_t port){
     struct sockaddr_in a={.sin_family=AF_INET,.sin_port=htons(port)};
@@ -199,7 +201,7 @@ static void validate_request(const uint8_t *b,size_t n,uint16_t source_port){
     MUST(get16(b+h)==source_port&&get16(b+h+2)==DEST_PORT&&get16(b+h+4)==12);
     MUST(!memcmp(b+h+8,outgoing,sizeof outgoing));
 }
-static void child_run(int control,const char *outer){
+static void child_run(int control,const char *outer,bool observe){
     child_process=true;owned_child=-1;
     MUST(unshare(CLONE_NEWNET)==0);
     char child_ns[64],parent_ns[64];ns_link("net",getpid(),child_ns);ns_link("net",getppid(),parent_ns);
@@ -210,7 +212,7 @@ static void child_run(int control,const char *outer){
     struct ifreq ifr={0};memcpy(ifr.ifr_name,TUN_NAME,sizeof TUN_NAME);
     ifr.ifr_flags=IFF_TUN|IFF_NO_PI;
     MUST(ioctl(tun,TUNSETIFF,&ifr)==0);check_tun(tun);
-    ip_addresses();only_interfaces(true);
+    ip_addresses(observe);only_interfaces(true);
     struct sockaddr_in a=endpoint(SRC,0),d=endpoint(DST,DEST_PORT);
     int udp=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);MUST(udp>=0);
     MUST(bind(udp,(struct sockaddr*)&a,sizeof a)==0);
@@ -234,7 +236,8 @@ int main(int argc,char **argv){
         MUST(!memcmp(p+28,incoming,4));
         puts("{\"status\":\"passed\",\"scope\":\"pure test-packet helper; no namespace or device\"}");return 0;
     }
-    MUST(argc==3);
+    bool observe=argc==4&&!strcmp(argv[3],"--observe-first");
+    MUST(argc==3||observe);
     char outer[64],user[64],parent[64];
     ns_link("net",getpid(),outer);ns_link("user",getpid(),user);ns_link("net",getppid(),parent);
     MUST(strcmp(outer,argv[1])&&strcmp(user,argv[2])&&!strcmp(outer,parent)&&geteuid()==0);
@@ -244,7 +247,7 @@ int main(int argc,char **argv){
     limit.rlim_max=limit.rlim_cur;MUST(limit.rlim_cur>=16&&setrlimit(RLIMIT_NOFILE,&limit)==0);
     int pair[2];MUST(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)==0);
     owned_child=fork();MUST(owned_child>=0);
-    if(owned_child==0){MUST(close(pair[0])==0);child_run(pair[1],outer);}
+    if(owned_child==0){MUST(close(pair[0])==0);child_run(pair[1],outer,observe);}
     MUST(close(pair[1])==0);
     Transfer info={0};owned_fd=receive_fd(pair[0],&info);
     MUST(memchr(info.net,0,sizeof info.net)!=NULL&&info.source_port>0);
@@ -252,7 +255,17 @@ int main(int argc,char **argv){
     MUST(!strcmp(observed,info.net)&&strcmp(outer,observed));
     only_interfaces(false);check_tun(owned_fd);tell(pair[0],'G');
     uint8_t packet[1500];(void)wait_ready(owned_fd,POLLIN);
-    ssize_t n=read(owned_fd,packet,sizeof packet);MUST(n>0);validate_request(packet,(size_t)n,info.source_port);
+    ssize_t n=read(owned_fd,packet,sizeof packet);MUST(n>0);
+    fprintf(stderr,"first TUN packet: bytes=%zd version=%u header=",n,(unsigned)(packet[0]>>4));
+    for(size_t i=0;i<(size_t)n&&i<48;i++)fprintf(stderr,"%02x",packet[i]);
+    fputc('\n',stderr);
+    if(observe){
+        /* Reproduce original address-generation setup and record the first
+         * real packet only, never call an observation a capability pass. */
+        printf("{\"status\":\"observed\",\"checks\":0,\"bytes\":%zd,\"version\":%u}\n",n,(unsigned)(packet[0]>>4));
+        MUST(close(pair[0])==0);return 0;
+    }
+    validate_request(packet,(size_t)n,info.source_port);
     struct sockaddr_in src=endpoint(DST,DEST_PORT),dst=endpoint(SRC,info.source_port);
     uint8_t reply[PACKET_SIZE];response_packet(reply,&src,&dst);
     (void)wait_ready(owned_fd,POLLOUT);MUST(write(owned_fd,reply,sizeof reply)==(ssize_t)sizeof reply);

@@ -9,6 +9,16 @@ documented test addresses/host route there. Its parent remains in the
 first private namespace, receives one descriptor via a private
 SOCK_SEQPACKET and SCM_RIGHTS, and verifies CLOEXEC and TUN identity.
 
+The R1 real first packet did not satisfy the expected IPv4 header guard.
+The optional `--observe-first` wrapper argument reproduces the prior
+address-generation setup and reports the first actual packet's length,
+version and bounded header; this exits as **observed, zero checks**, not as
+capability success. In normal mode the fixture sets only its newly created
+child TUN's `addrgenmode none` before bringing it up, avoiding unnecessary IPv6
+autoconfiguration in this IPv4-only capability test. It still fails on an
+unexpected first packet and does not skip unknown traffic. This setting is
+not a recommendation for the later actual dual-stack data path.
+
 The child Linux kernel sends a fixed four-byte UDP payload to a documentation
 address; the parent sees the real IPv4 packet and injects a bounded synthetic
 reply on the same file descriptor. This fixture is not a UDP proxy or

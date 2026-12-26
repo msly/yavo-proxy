@@ -4,14 +4,16 @@
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
-test "$#" = 1
+if test "$#" = 1; then mode=normal
+elif test "$#" = 2 && test "$2" = --observe-first; then mode=observe
+else exit 2; fi
 fixture=$1
 case "$fixture" in /*) ;; *) exit 2;; esac
 test -f "$fixture" && test -x "$fixture" && test ! -L "$fixture"
 host_net=$(readlink /proc/self/ns/net)
 host_user=$(readlink /proc/self/ns/user)
 rc=0
-timeout -k 5s 30s unshare -Urn -- sh -eu -s -- "$host_net" "$host_user" "$fixture" <<'INNER' || rc=$?
+timeout -k 5s 30s unshare -Urn -- sh -eu -s -- "$host_net" "$host_user" "$fixture" "$mode" <<'INNER' || rc=$?
 net=$(readlink /proc/self/ns/net)
 user=$(readlink /proc/self/ns/user)
 test "$net" != "$1" && test "$user" != "$2"
@@ -23,7 +25,8 @@ for family in -4 -6; do
 done
 printf 'verified new private user and outer network spaces; only lo and no main routes\n' >&2
 result=0
-"$3" "$1" "$2" || result=$?
+if test "$4" = observe; then "$3" "$1" "$2" --observe-first || result=$?
+else "$3" "$1" "$2" || result=$?; fi
 exit "$result"
 INNER
 test "$(readlink /proc/self/ns/net)" = "$host_net"
