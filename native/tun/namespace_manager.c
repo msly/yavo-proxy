@@ -121,13 +121,27 @@ static int receive_tun(int link){
     struct msghdr m={.msg_iov=&iov,.msg_iovlen=1,.msg_control=control.bytes,.msg_controllen=sizeof control.bytes};
     ssize_t n=recvmsg(link,&m,MSG_CMSG_CLOEXEC);
     int found=-1;unsigned count=0;bool valid=n==1&&data=='T'&&!(m.msg_flags&(MSG_TRUNC|MSG_CTRUNC));
-    for(struct cmsghdr *c=CMSG_FIRSTHDR(&m);n>=0&&c;c=CMSG_NXTHDR(&m,c)){
-        if(c->cmsg_level!=SOL_SOCKET||c->cmsg_type!=SCM_RIGHTS||c->cmsg_len<CMSG_LEN(0)){valid=false;continue;}
-        size_t bytes=c->cmsg_len-CMSG_LEN(0);if(bytes%sizeof(int))valid=false;
-        for(size_t i=0;i+sizeof(int)<=bytes;i+=sizeof(int)){
-            int fd;memcpy(&fd,(char*)CMSG_DATA(c)+i,sizeof fd);count++;
-            if(found<0)found=fd;else close(fd);
+    // Explicit size_t bounds also avoid the signed pointer-difference
+    // comparison in the locked musl CMSG_NXTHDR macro under -Werror.
+    size_t limit=m.msg_controllen;
+    if(limit>sizeof control.bytes){limit=sizeof control.bytes;valid=false;}
+    for(size_t at=0;n>=0&&at<limit;){
+        size_t left=limit-at;
+        if(left<sizeof(struct cmsghdr)){valid=false;break;}
+        struct cmsghdr *c=(struct cmsghdr*)(void*)(control.bytes+at);
+        if(c->cmsg_len<CMSG_LEN(0)||c->cmsg_len>left){valid=false;break;}
+        size_t bytes=c->cmsg_len-CMSG_LEN(0);
+        if(c->cmsg_level!=SOL_SOCKET||c->cmsg_type!=SCM_RIGHTS)valid=false;
+        else{
+            if(bytes%sizeof(int))valid=false;
+            for(size_t i=0;i+sizeof(int)<=bytes;i+=sizeof(int)){
+                int fd;memcpy(&fd,(char*)CMSG_DATA(c)+i,sizeof fd);count++;
+                if(found<0)found=fd;else close(fd);
+            }
         }
+        size_t step=CMSG_SPACE(bytes);
+        if(step>left){if(c->cmsg_len!=left)valid=false;break;}
+        at+=step;
     }
     if(!valid||count!=1){if(found>=0)close(found);return -1;}return found;
 }
