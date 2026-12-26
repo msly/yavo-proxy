@@ -2,7 +2,7 @@ name: TLS upstream candidate (opt-in Linux)
 
 on:
   push:
-    branches: [tls-p16-net12-staging, proxy-p19-integration-staging]
+    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging]
   workflow_dispatch:
 
 permissions:
@@ -142,7 +142,13 @@ jobs:
           assert rel['binary_sha256']==json.loads((p/'release.json').read_text())['binary_sha256']
           assert san['binary_sha256']==json.loads((p/'san.json').read_text())['binary_sha256']
           PYCODE
-      - name: Verify complete exact TLS product gate (21 Release and 21 sanitizer)
+      - name: Named ordinary outbounds must not reach the TLS-only entry
+        run: |
+          set -euo pipefail
+          python3 -B tests/tls_outbounds_reject.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" | tee "$RUNNER_TEMP/tls-evidence/outbounds-reject-release.json"
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            python3 -B tests/tls_outbounds_reject.py "$RUNNER_TEMP/tls-san/proxy-tls-san" | tee "$RUNNER_TEMP/tls-evidence/outbounds-reject-san.json"
+      - name: Verify complete exact TLS product gate (23 Release and 23 sanitizer)
         run: |
           set -euo pipefail
           python3 -B tools/verify-tls-receipts.py --evidence "$RUNNER_TEMP/tls-evidence" \

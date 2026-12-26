@@ -149,12 +149,7 @@ fn outboundName(name: str) -> bool {
     return true
 }
 
-struct UpstreamSpec {
-    name: String
-    port: int
-}
-
-fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target) -> UpstreamSpec ! ConfigError {
+fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target) -> Upstream ! ConfigError {
     let keys = ["name".toString(), "ip".toString(), "port".toString()]
     let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
         return err(issue(e.code, span.start + e.offset))
@@ -173,7 +168,53 @@ fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target) -> Up
     if port == listen || route.targetIndex(allowed, route.loopbackIp(), port) != 0 {
         return err(issue("upstream-port-conflict", portPos.start))
     }
-    return UpstreamSpec{name: name, port: port}
+    return Upstream{name: name, port: port}
+}
+
+// Split the already-validated bounded JSON array at one top-level delimiter.
+// Both the upstream and inbound fixed schemas use this same scanner, and
+// validate each record in source order before examining the next record.
+fn entryEnd(text: str, start: int, end: int) -> int {
+    var depth = 0
+    var quoted = false
+    var escaped = false
+    for i in start..end {
+        let c = text[i]
+        if quoted {
+            if escaped { escaped = false
+            } else if c == 92 { escaped = true
+            } else if c == '"' { quoted = false }
+        } else if c == '"' { quoted = true
+        } else if c == '{' || c == '[' { depth += 1
+        } else if c == '}' || c == ']' { depth -= 1
+        } else if c == ',' && depth == 0 { return i }
+    }
+    return end
+}
+
+fn parseUpstreams(text: str, span: JsonSpan, listen: int, targets: []Target) -> Vec[Upstream] ! ConfigError {
+    if text[span.start] != '[' { return err(issue("expected-upstreams-array", span.start)) }
+    let end = span.end - 1
+    var start = span.start + 1
+    while start < end && space(text[start]) { start += 1 }
+    if start == end { return err(issue("no-upstreams", span.start)) }
+    var entries: Vec[Upstream] = []
+    loop {
+        if entries.len() >= 4 { return err(issue("too-many-upstreams", start)) }
+        let stop = entryEnd(text, start, end)
+        let item = try upstreamSpec(text, JsonSpan{start: start, end: stop}, listen, targets)
+        // New named configuration reserves direct in all ASCII spellings.
+        // Keep the old singular field's original case-sensitive grammar.
+        if route.sameAscii(item.name, "direct") { return err(issue("upstream-name", start)) }
+        for earlier in &entries {
+            if route.sameAscii(earlier.name, item.name) { return err(issue("duplicate-upstream-name", start)) }
+            if earlier.port == item.port { return err(issue("duplicate-upstream-endpoint", start)) }
+        }
+        entries.push(item)
+        if stop == end { break }
+        start = stop + 1
+    }
+    return entries
 }
 
 fn targetKeys(allowed: []Target, multi: bool) -> Vec[String] {
@@ -184,37 +225,49 @@ fn targetKeys(allowed: []Target, multi: bool) -> Vec[String] {
     return keys
 }
 
-fn routePlan(text: str, upstream: JsonSpan, mapping: JsonSpan, listen: int,
+fn routePlan(text: str, upstream: JsonSpan, upstreams: JsonSpan, mapping: JsonSpan, listen: int,
     targets: sink Vec[Target], multi: bool, allow6: bool) -> RoutePlan ! ConfigError {
     var plan = RoutePlan{targets: targets, multiAddress: multi, ipv6: allow6}
     if mapping.start < 0 {
         // Explicit v2 requires one route for every endpoint, even direct.
         if upstream.start >= 0 { return err(issue("missing-routes", upstream.start)) }
+        if upstreams.start >= 0 { return err(issue("missing-routes", upstreams.start)) }
         if multi { return err(issue("missing-routes", 0)) }
         return plan
     }
-    var name = String{}
     if upstream.start >= 0 {
-        var spec = try upstreamSpec(text, upstream, listen, plan.targets)
+        let spec = try upstreamSpec(text, upstream, listen, plan.targets)
         plan.upstreamPort = spec.port
-        name = take(&spec.name)
+        plan.upstreams.push(spec)
+    } else if upstreams.start >= 0 {
+        plan.upstreams = try parseUpstreams(text, upstreams, listen, plan.targets)
+        plan.namedUpstreams = true
     }
     let keys = targetKeys(plan.targets, multi)
     let slots = json.selectObjectStrict(text[mapping.start..mapping.end], keys, 1) catch e {
         return err(issue(e.code, mapping.start + e.offset))
     }
-    var count = 0
+    var used: Vec[bool] = []
+    for i in 0..plan.upstreams.len() { used.push(false) }
     for i in 0..plan.targets.len() {
         if slots[i].start < 0 { return err(issue("missing-route", mapping.start)) }
         let valuePos = absoluteSpan(mapping, slots[i])
         let value = try stringAt(text, valuePos)
         if value == "direct" { continue }
-        if plan.upstreamPort == 0 || value != name { return err(issue("route-outbound", valuePos.start)) }
+        let index = route.upstreamIndex(plan.upstreams, value)
+        if index == 0 { return err(issue("route-outbound", valuePos.start)) }
         plan.targets[i].chained = true
-        count += 1
+        plan.targets[i].upstreamIndex = index
+        used[index - 1] = true
         if !multi { plan.upstreamTargets.push(plan.targets[i].port) }
     }
-    if plan.upstreamPort != 0 && count == 0 { return err(issue("unused-upstream", upstream.start)) }
+    for selected in used {
+        if !selected {
+            var offset = upstream.start
+            if plan.namedUpstreams { offset = upstreams.start }
+            return err(issue("unused-upstream", offset))
+        }
+    }
     return plan
 }
 
@@ -272,7 +325,7 @@ struct DnsSpec {
     timeoutMs: int
 }
 
-fn dnsSpec(text: str, span: JsonSpan, listen: int, upstream: int, allowed: []Target) -> DnsSpec ! ConfigError {
+fn dnsSpec(text: str, span: JsonSpan, listen: int, routing: RoutePlan) -> DnsSpec ! ConfigError {
     let keys = ["ip".toString(), "port".toString(), "timeoutMs".toString()]
     let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
         return err(issue(e.code, span.start + e.offset))
@@ -284,7 +337,7 @@ fn dnsSpec(text: str, span: JsonSpan, listen: int, upstream: int, allowed: []Tar
     if (try stringAt(text, ip)) != "127.0.0.1" { return err(issue("dns-ip", ip.start)) }
     let portPos = absoluteSpan(span, parts[1])
     let port = try numberAt(text, portPos.start, portPos.end, 1, 65535)
-    if port == listen || port == upstream || route.targetIndex(allowed, route.loopbackIp(), port) != 0 {
+    if port == listen || route.hasUpstreamPort(routing, port) || route.targetIndex(routing.targets, route.loopbackIp(), port) != 0 {
         return err(issue("dns-port-conflict", portPos.start))
     }
     let ms = absoluteSpan(span, parts[2])
@@ -339,7 +392,7 @@ fn udpSubset(text: str, span: JsonSpan, listen: int, allow6: bool, listen6: bool
     for candidate in selected {
         let index = route.targetIndexOf(routing.targets, candidate)
         if index == 0 { return err(issue("udp-target-not-authorized", span.start)) }
-        if routing.targets[index - 1].chained { return err(issue("udp-upstream-unsupported", span.start)) }
+        if !route.isDirect(routing.targets[index - 1]) { return err(issue("udp-upstream-unsupported", span.start)) }
         if !route.isLoopback(candidate) { return err(issue("udp-target-loopback", span.start)) }
         if (candidate.ip == 0) != first6 { return err(issue("udp-target-family", span.start)) }
         targets.push(routing.targets[index - 1])
@@ -348,7 +401,7 @@ fn udpSubset(text: str, span: JsonSpan, listen: int, allow6: bool, listen6: bool
 }
 
 // Root validation remains exactly depth 2 for old configurations. Only
-// the explicitly named inbounds field can select the deeper fixed schema.
+// the explicitly named inbounds or socks5Upstreams can select deeper fixed schemas.
 fn rootSlots(text: str, keys: []String) -> Vec[JsonSpan] ! ConfigError {
     return json.selectObjectStrict(text, keys, 2) catch shallow {
         if shallow.code != "depth" { return err(issue(shallow.code, shallow.offset)) }
@@ -356,14 +409,14 @@ fn rootSlots(text: str, keys: []String) -> Vec[JsonSpan] ! ConfigError {
             // A valid JSON document with a new explicit array can still
             // report root duplicates/unknown keys after that array. Preserve
             // the original shallower diagnostic for unrelated old inputs.
-            let named = ["inbounds".toString()]
+            let named = ["inbounds".toString(), "socks5Upstreams".toString()]
             let found = json.selectObject(text, named, 4) catch _ {
                 return err(issue(shallow.code, shallow.offset))
             }
-            if found[0].start >= 0 { return err(issue(deeper.code, deeper.offset)) }
+            if found[0].start >= 0 || found[1].start >= 0 { return err(issue(deeper.code, deeper.offset)) }
             return err(issue(shallow.code, shallow.offset))
         }
-        if expanded[21].start < 0 { return err(issue(shallow.code, shallow.offset)) }
+        if expanded[21].start < 0 && expanded[22].start < 0 { return err(issue(shallow.code, shallow.offset)) }
         return expanded
     }
 }
@@ -436,7 +489,7 @@ fn parseInbound(text: str, span: JsonSpan, allow6: bool, routing: RoutePlan, idl
         var selfTarget = route.targetIndex(routing.targets, route.loopbackIp(), port)
         if listen6 { selfTarget = route.targetIndex6(routing.targets, ip6.loopback(), port) }
         if selfTarget != 0 { return err(issue("listener-target-conflict", portPos.start)) }
-        if routing.upstreamPort == port || routing.dnsPort == port { return err(issue("inbound-service-conflict", portPos.start)) }
+        if route.hasUpstreamPort(routing, port) || routing.dnsPort == port { return err(issue("inbound-service-conflict", portPos.start)) }
     }
     return Inbound{name: name, mode: mode, listenPort: port, listenV6: listen6, workers: workers, waiting: waiting,
         httpForward: local, udpAssociate: udp, udpTargets: udpTargets}
@@ -470,24 +523,12 @@ fn parseInbounds(text: str, span: JsonSpan, allow6: bool, routing: RoutePlan, id
     while start < end && space(text[start]) { start += 1 }
     if start == end { return err(issue("no-inbounds", span.start)) }
     var entries: Vec[Inbound] = []
-    var depth = 0
-    var quoted = false
-    var escaped = false
-    for i in start..end {
-        let c = text[i]
-        if quoted {
-            if escaped { escaped = false
-            } else if c == 92 { escaped = true
-            } else if c == '"' { quoted = false }
-        } else if c == '"' { quoted = true
-        } else if c == '{' || c == '[' { depth += 1
-        } else if c == '}' || c == ']' { depth -= 1
-        } else if c == ',' && depth == 0 {
-            try addInbound(text, start, i, allow6, routing, idle, &entries)
-            start = i + 1
-        }
+    loop {
+        let stop = entryEnd(text, start, end)
+        try addInbound(text, start, stop, allow6, routing, idle, &entries)
+        if stop == end { break }
+        start = stop + 1
     }
-    try addInbound(text, start, end, allow6, routing, idle, &entries)
     return entries
 }
 
@@ -497,7 +538,7 @@ fn parseInbounds(text: str, span: JsonSpan, allow6: bool, routing: RoutePlan, id
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString(), "udpTargets".toString(), "inbounds".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString(), "udpTargets".toString(), "inbounds".toString(), "socks5Upstreams".toString()]
     let slots = try rootSlots(text, keys)
     let named = slots[21].start >= 0
     for i in 0..4 {
@@ -520,6 +561,10 @@ pub fn parse(text: str) -> Config ! ConfigError {
     } else {
         if slots[4].start < 0 || slots[5].start < 0 { return err(issue("missing-key", 0)) }
         if slots[15].start >= 0 { return err(issue("version-target-schema", slots[15].start)) }
+    }
+    if slots[22].start >= 0 {
+        if !multi { return err(issue("upstreams-v2-only", slots[22].start)) }
+        if slots[8].start >= 0 { return err(issue("upstreams-exclusive", slots[22].start)) }
     }
     var protocol = String{}
     var listen = 0
@@ -572,8 +617,8 @@ pub fn parse(text: str) -> Config ! ConfigError {
         if udp && protocol != "socks5" { return err(issue("udp-protocol", span.start)) }
         if udp && multi && slots[20].start < 0 { return err(issue("udp-v2-unsupported", span.start)) }
     }
-    var routing = try routePlan(text, slots[8], slots[9], listen, targets, multi, allow6)
-    if udp && !multi && routing.upstreamPort != 0 { return err(issue("udp-upstream-unsupported", slots[7].start)) }
+    var routing = try routePlan(text, slots[8], slots[22], slots[9], listen, targets, multi, allow6)
+    if udp && !multi && routing.upstreams.len() != 0 { return err(issue("udp-upstream-unsupported", slots[7].start)) }
     if slots[20].start >= 0 {
         let span = slots[20]
         if !multi || !udp { return err(issue("udp-targets-opt-in", span.start)) }
@@ -599,7 +644,7 @@ pub fn parse(text: str) -> Config ! ConfigError {
         return err(issue("dns-config-pair", 0))
     }
     if slots[13].start >= 0 {
-        let spec = try dnsSpec(text, slots[13], listen, routing.upstreamPort, routing.targets)
+        let spec = try dnsSpec(text, slots[13], listen, routing)
         try addHostAliases(text, slots[14], routing.targets, true, false, multi, &aliases)
         try addHostAliases(text, slots[19], routing.targets, true, true, multi, &aliases)
         routing.dnsPort = spec.port

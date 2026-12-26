@@ -27,7 +27,7 @@ pub fn prepareParts(settings: Config, listen6: bool, port: int, workers: int, wa
     }
     var selfTarget = route.targetIndex(settings.routing.targets, route.loopbackIp(), bound)
     if listen6 { selfTarget = route.targetIndex6(settings.routing.targets, ip6.loopback(), bound) }
-    if selfTarget != 0 || settings.routing.upstreamPort == bound || settings.routing.dnsPort == bound {
+    if selfTarget != 0 || route.hasUpstreamPort(settings.routing, bound) || settings.routing.dnsPort == bound {
         eprintln("upstream must not be the listener")
         return err(2)
     }

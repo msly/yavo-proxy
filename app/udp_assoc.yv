@@ -177,7 +177,7 @@ pub fn open(control: Stream, source: int, targets: []Target, legacy: bool) -> As
         route.targetIndexOf(targets, client) != 0 { return err(.InvalidArgument) }
     let back6 = targets[0].ip == 0
     for target in targets {
-        if !route.isLoopback(target) || target.chained || (target.ip == 0) != back6 {
+        if !route.isLoopback(target) || !route.isDirect(target) || (target.ip == 0) != back6 {
             return err(.InvalidArgument)
         }
     }

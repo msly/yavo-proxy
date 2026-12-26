@@ -25,7 +25,7 @@ gate = import_module("verify-receipts")
 ROOT = Path(__file__).resolve().parents[1]
 
 FILES = {"yavo-proxy", "README.md", "REFERENCE.md", "LICENSE-YAVO.txt",
-         "LICENSE-NOTICE.txt", "config-v1.json", "config-v2.json", "config-inbounds.json", "toolchain.lock",
+         "LICENSE-NOTICE.txt", "config-v1.json", "config-v2.json", "config-inbounds.json", "config-outbounds.json", "toolchain.lock",
          "BUILD-INFO.json", "SHA256SUMS"}
 OPTIONAL = {"NOTICE-YAVO.txt"}
 BODY1 = b"package origin one\0\xff\n"
@@ -253,6 +253,16 @@ def smoke(found, info, temp, evidence=None):
                 and [x["protocol"] for x in named["inbounds"]] == ["http", "socks5"]
                 and all(x.get("listenIp", "127.0.0.1") == "127.0.0.1" for x in named["inbounds"]),
                 "named example not safe default")
+        multiple = json.loads((extract / "config-outbounds.json").read_text())
+        expected_targets = ["127.0.0.1:18080", "127.0.0.1:18086", "127.0.0.1:18087"]
+        require(multiple["version"] == 2 and multiple["targets"] == expected_targets and
+                multiple["routes"] == dict(zip(expected_targets, ("direct", "alpha", "beta"))) and
+                multiple["socks5Upstreams"] == [
+                    {"name": "alpha", "ip": "127.0.0.1", "port": 18082},
+                    {"name": "beta", "ip": "127.0.0.1", "port": 18083}] and
+                "auth" not in multiple and [x["protocol"] for x in multiple["inbounds"]] == ["http", "socks5"] and
+                all(x.get("listenIp","127.0.0.1") == "127.0.0.1" for x in multiple["inbounds"]),
+                "multiple-outbound example not safe default")
         cfg = temp / "fixture.json"
         result = {}
         # OWNED local peers only. The second address shares the same port.
@@ -307,6 +317,32 @@ def smoke(found, info, temp, evidence=None):
                 sample_checks = {"web": curl(env, ports["web"], url, BODY1),
                                  "socks": curl(env, ports["socks"], url, BODY1, mode="socks5")}
             require(named_origin.hits == ["/named-package"] * 2, "named sample origin path mismatch")
+        # Run the shipped multi-outbound sample on three self-owned origins
+        # and two independent ordinary SOCKS5 proxy processes, using ephemeral
+        # ports to avoid interfering with other local processes.
+        multi_checks = {}
+        with origin("127.0.0.1", 0, b"multi-direct") as a, \
+             origin("127.0.0.1", 0, b"multi-alpha") as b, \
+             origin("127.0.0.1", 0, b"multi-beta") as c:
+            direct, left, right = [f"127.0.0.1:{s.server_port}" for s in (a,b,c)]
+            def hop_config(port):
+                return {"version":1,"protocol":"socks5","listenPort":0,"timeoutMs":5000,
+                        "targetIp":"127.0.0.1","targetPorts":[port]}
+            with proxy(exe,temp/"alpha.json",hop_config(b.server_port),env) as alpha, \
+                 proxy(exe,temp/"beta.json",hop_config(c.server_port),env) as beta:
+                multiple["targets"] = [direct,left,right]
+                multiple["routes"] = {direct:"direct",left:"alpha",right:"beta"}
+                multiple["socks5Upstreams"][0]["port"] = alpha
+                multiple["socks5Upstreams"][1]["port"] = beta
+                with proxy(exe,cfg,multiple,env) as fronts:
+                    for name,authority,body,mode,port in (
+                        ("direct",direct,a.body,"http",fronts["web"]),
+                        ("alpha",left,b.body,"http",fronts["web"]),
+                        ("beta",right,c.body,"socks5",fronts["socks"])):
+                        multi_checks[name] = curl(env,port,"http://"+authority+"/multi-"+name,body,
+                                                  mode=mode,tunnel=True)
+            require(a.hits==["/multi-direct"] and b.hits==["/multi-alpha"] and c.hits==["/multi-beta"],
+                    "multiple-outbound sample origin path mismatch")
         ctx = certs(temp, env)
         with origin("127.0.0.1", 0, BODY1, ctx) as tls:
             v1["targetPorts"] = [tls.server_port]
@@ -350,7 +386,7 @@ def smoke(found, info, temp, evidence=None):
                 "child_path_tools": sorted(p.name for p in cleanbin.iterdir()),
                 "no_compiler_on_child_path": True, "source_files_in_archive": False,
                 "runtime_glibc": os.confstr("CS_GNU_LIBC_VERSION"), "checks": result,
-                "named_sample_checks": sample_checks,
+                "named_sample_checks": sample_checks, "multi_outbound_sample_checks": multi_checks,
                 "integration_smoke": {"profiles": additions, "checks": extracted_count,
                     "case_inventory_sha256": gate.inventory_sha256(extracted_cases)}}
     finally:

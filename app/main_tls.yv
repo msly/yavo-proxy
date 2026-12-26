@@ -19,10 +19,10 @@ struct SecureTunnel {
 fn secureConnect(encoded: []byte, routing: RoutePlan, index: int, dnsIndex: int, end: int) -> SecureTunnel ! tcp.Error {
     let selected = try outbound.resolve(routing, index, dnsIndex, end)
     let target = routing.targets[selected - 1]
-    let hop = routing.upstreamPort
+    let hop = route.hopPort(routing, target)
     // This first slice requires every authorized target to use the explicitly
     // TLS-wrapped upstream. No direct or plaintext retry, even on TLS error.
-    if !target.chained || hop < 1 || hop > 65535 ||
+    if routing.namedUpstreams || hop != routing.upstreamPort || hop < 1 || hop > 65535 ||
         route.targetIndex(routing.targets, route.loopbackIp(), hop) != 0 { return err(.InvalidArgument) }
     var tube = try tls_transport.open(encoded, hop, end)
     let bound = try tls_transport.connectSocks(&tube, target, routing, end)
@@ -117,12 +117,16 @@ fn run() -> int {
         eprintln("TLS upstream does not support multiple inbounds")
         return 2
     }
+    if settings.routing.namedUpstreams {
+        eprintln("TLS upstream does not support named multiple outbounds")
+        return 2
+    }
     if settings.httpForward || settings.udpAssociate || settings.routing.upstreamPort == 0 {
         eprintln("TLS upstream requires CONNECT-only TCP and explicit upstream")
         return 2
     }
     for target in settings.routing.targets {
-        if !target.chained {
+        if route.hopPort(settings.routing, target) != settings.routing.upstreamPort {
             eprintln("TLS upstream requires all configured targets to route to the explicit upstream")
             return 2
         }

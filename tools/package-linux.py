@@ -109,6 +109,7 @@ def build(a):
         "config-v1.json": (read_file(ROOT / "configs/v1.json"), 0o644),
         "config-v2.json": (read_file(ROOT / "configs/v2.json"), 0o644),
         "config-inbounds.json": (read_file(ROOT / "configs/inbounds.json"), 0o644),
+        "config-outbounds.json": (read_file(ROOT / "configs/outbounds.json"), 0o644),
         "toolchain.lock": (lock, 0o644),
         "BUILD-INFO.json": ((json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode(), 0o644),
     }

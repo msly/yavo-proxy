@@ -79,7 +79,7 @@ pub fn resolve(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> int !
     let a: &HostAlias = &routing.hostAliases[dnsIndex - 1]
     if !a.dns || a.targetIndex != index ||
         route.targetIndex(routing.targets, route.loopbackIp(), routing.dnsPort) != 0 ||
-        routing.dnsPort == routing.upstreamPort { return err(.InvalidArgument) }
+        route.hasUpstreamPort(routing, routing.dnsPort) { return err(.InvalidArgument) }
     let port = routing.targets[index - 1].port
     let family6 = routing.targets[index - 1].ip == 0
     if family6 && (!routing.multiAddress || !routing.ipv6) { return err(.InvalidArgument) }
@@ -113,11 +113,11 @@ pub fn connect(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> Tunne
     if target.ip == 0 {
         if !routing.ipv6 || !ip6.valid(route.address6(target)) { return err(.InvalidArgument) }
     } else if !route.validIp(target.ip) { return err(.InvalidArgument) }
-    if !target.chained {
+    let hop = route.hopPort(routing, target)
+    if hop == 0 {
         let peer = try net.connect(Endpoint{ip: route.addressText(target), port: target.port}, try relay.remaining(end))
         return Tunnel{peer: peer}
     }
-    let hop = routing.upstreamPort
     if hop < 1 || hop > 65535 || route.targetIndex(routing.targets, route.loopbackIp(), hop) != 0 {
         return err(.InvalidArgument)
     }

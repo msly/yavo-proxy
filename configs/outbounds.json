@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "timeoutMs": 30000,
+  "targets": ["127.0.0.1:18080", "127.0.0.1:18086", "127.0.0.1:18087"],
+  "routes": {"127.0.0.1:18080": "direct", "127.0.0.1:18086": "alpha", "127.0.0.1:18087": "beta"},
+  "socks5Upstreams": [
+    {"name": "alpha", "ip": "127.0.0.1", "port": 18082},
+    {"name": "beta", "ip": "127.0.0.1", "port": 18083}
+  ],
+  "inbounds": [
+    {"name": "web", "protocol": "http", "listenPort": 18084, "workers": 1, "waiting": 2, "httpForward": true},
+    {"name": "socks", "protocol": "socks5", "listenPort": 18085, "workers": 1, "waiting": 2}
+  ]
+}

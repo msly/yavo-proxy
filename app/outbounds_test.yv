@@ -1,0 +1,36 @@
+use config
+use route
+
+fn doc(extra: str) -> String {
+    return format("{\"version\":2,\"protocol\":\"http\",\"listenPort\":0,\"timeoutMs\":1000,\"targets\":[\"127.0.0.1:1234\",\"127.0.0.1:2345\",\"127.0.0.1:3456\"]${extra}}")
+}
+
+fn rejected(extra: str, code: str) -> bool {
+    let _ = config.parse(doc(extra)) catch e { return e.code == code && e.offset >= 0 }
+    return false
+}
+
+fn main() {
+    let hops = ",\"socks5Upstreams\":[{\"name\":\"alpha\",\"ip\":\"127.0.0.1\",\"port\":4567},{\"name\":\"beta\",\"ip\":\"127.0.0.1\",\"port\":5678}]"
+    let routes = ",\"routes\":{\"127.0.0.1:1234\":\"direct\",\"127.0.0.1:2345\":\"beta\",\"127.0.0.1:3456\":\"alpha\"}"
+    let c = config.parse(doc(format("${hops}${routes}"))) catch _ { panic("multiple distinct outbounds") }
+    assert(c.routing.namedUpstreams && c.routing.upstreamPort == 0 && c.routing.upstreams.len() == 2)
+    assert(route.hopPort(c.routing, c.routing.targets[0]) == 0)
+    assert(route.hopPort(c.routing, c.routing.targets[1]) == 5678)
+    assert(route.hopPort(c.routing, c.routing.targets[2]) == 4567)
+    assert(route.hasUpstreamPort(c.routing, 4567) && route.hasUpstreamPort(c.routing, 5678))
+    assert(!route.hasUpstreamPort(c.routing, 1234))
+    assert(route.upstreamIndex(c.routing.upstreams, "alpha") == 1 && route.upstreamIndex(c.routing.upstreams, "Alpha") == 0)
+    let malformed = Target{ip: route.loopbackIp(), port: 2345, chained: true}
+    assert(route.hopPort(c.routing, malformed) < 0)
+    let wrong = Target{ip: route.loopbackIp(), port: 2345, upstreamIndex: 2}
+    assert(route.hopPort(c.routing, wrong) < 0)
+    let badIndex = Target{ip: route.loopbackIp(), port: 2345, chained: true, upstreamIndex: 3}
+    assert(route.hopPort(c.routing, badIndex) < 0)
+    assert(rejected(hops, "missing-routes"))
+    assert(rejected(routes, "route-outbound"))
+    assert(rejected(format("${hops},\"routes\":{\"127.0.0.1:1234\":\"direct\",\"127.0.0.1:2345\":\"alpha\",\"127.0.0.1:3456\":\"alpha\"}"), "unused-upstream"))
+    assert(rejected(format("${hops}${routes},\"socks5Upstream\":{}"), "upstreams-exclusive"))
+    assert(rejected(",\"socks5Upstreams\":[],\"routes\":{}", "no-upstreams"))
+    println("explicit multiple outbound identity and fail-closed index passed")
+}

@@ -84,6 +84,38 @@ curl -qfsS --noproxy '' --socks5 127.0.0.1:18085 http://127.0.0.1:18080/probe.tx
 两次都获得演示正文。这个示例不默认启用 UDP 或认证；要使用自己的授权端点、
 UDP 子集或 mixed，仅修改自己的私有配置。完整能力矩阵见随包 REFERENCE.md。
 
+### 同一进程选择两个不同的具名出站（可选）
+
+包内 `config-outbounds.json` 仅授权自建回环端点。先确保示例使用的 18080、18082、
+18083、18084、18085、18086、18087 都空闲。分别在三个终端执行下面的
+命令（将 label/port 分别替换为 direct/18080、alpha/18086、beta/18087），
+每个后端拥有独立临时目录：
+
+```sh
+label=direct; port=18080 # 另外两次用 alpha/18086 与 beta/18087
+demo=$(mktemp -d)
+printf '%s\n' "$label" > "$demo/probe.txt"
+python3 -m http.server "$port" --bind 127.0.0.1 --directory "$demo"
+```
+
+在另外两个终端，在包解压目录中各启动一个普通的自有受限 SOCKS5 上游：
+```sh
+./yavo-proxy --protocol socks5 --listen-port 18082 --upstream-port 18086
+./yavo-proxy --protocol socks5 --listen-port 18083 --upstream-port 18087
+```
+
+第三个代理进程加载样例（如前面的双入口演示还在运行，先停止它）：
+```sh
+./yavo-proxy --config config-outbounds.json
+curl -qfsS --noproxy '' --proxy http://127.0.0.1:18084 --proxytunnel http://127.0.0.1:18080/probe.txt
+curl -qfsS --noproxy '' --proxy http://127.0.0.1:18084 --proxytunnel http://127.0.0.1:18086/probe.txt
+curl -qfsS --noproxy '' --socks5 127.0.0.1:18085 http://127.0.0.1:18087/probe.txt
+# 三次分别输出 direct、alpha、beta。停止 alpha 上游后第二条请求失败，不会绕过上游。
+```
+
+仅操作者明确选择、信任的本机上游可用；不自动发现、负载均衡、换线或直连回退。
+实际用户应在私有配置内修改授权端点和上游。独立 TLS 包不接收新多出站字段。
+
 ### 自建 IPv6 回环演示（可选）
 
 若系统支持 IPv6，在终端1将上面的自建后端改为 `--bind ::1`。
@@ -128,9 +160,10 @@ IPv4 非回环边界用合成连接守卫核对参数；IPv6 非回环仅验证�
 | --- | --- |
 | version、protocol、listenPort、timeoutMs | 严格版本/协议、回环监听端口、握手和默认绝对会话期限 |
 | targetIp、targetPorts（v1） | 只允许 127.0.0.1 的明确端口 |
-| targets、routes（v2） | 确切 IPv4:port 或 opt-in [IPv6]:port 到 direct 或一个受信本机 SOCKS5 上游 |
+| targets、routes（v2） | 确切 IPv4:port 或 opt-in [IPv6]:port 到 direct 或一个精确具名受信本机 SOCKS5 上游 |
 | ipv6、listenIp（v2） | 默认关闭/127.0.0.1；ipv6:true 允许 IPv6 TCP，listenIp 可为 ::1（仅 IPv6） |
-| socks5Upstream | 明确本机上游，不允许自动直连兜底 |
+| socks5Upstream | 旧单个明确本机上游，不允许自动直连兜底 |
+| socks5Upstreams（v2） | 1..4 个具名本机 SOCKS5 上游，逐目标精确选择；与旧单上游字段互斥，无故障回退 |
 | hostAliases | 静态完整 hostname:port 别名，不查 DNS |
 | dnsResolver、dnsHosts | 显式本机 TCP DNS IN/A，所有答复必须在该名称已授权地址集合 |
 | dnsHosts6 | 仅 v2+ipv6:true，显式 IN/AAAA 同族、同 authority 授权；无 A/AAAA 自动回退 |

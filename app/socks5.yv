@@ -240,7 +240,7 @@ fn serveStartWith[P: SocksPolicy](client: Stream, allowed: []int, routing: Route
             // plan if a future internal policy constructs one directly.
             for target in udpTargets {
                 let index = route.targetIndexOf(routing.targets, target)
-                if index == 0 || routing.targets[index - 1].chained ||
+                if index == 0 || !route.isDirect(routing.targets[index - 1]) ||
                     (target.ip == 0 && !routing.ipv6) {
                     fail(client, 7)
                     return
@@ -253,7 +253,7 @@ fn serveStartWith[P: SocksPolicy](client: Stream, allowed: []int, routing: Route
             let udp = udp_assoc.requestV2(head, address, peer, udpTargets, routing.ipv6)
             serveUdp(client, udp, udpTargets, routing.ipv6, false, end)
         } else {
-            if routing.upstreamPort != 0 || routing.upstreamTargets.len() != 0 {
+            if routing.upstreams.len() != 0 || routing.upstreamTargets.len() != 0 {
                 fail(client, 7)
                 return
             }

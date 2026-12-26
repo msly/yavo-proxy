@@ -139,6 +139,7 @@ pub struct Target {
     ip: int = 0
     port: int = 0
     chained: bool = false
+    upstreamIndex: int = 0
     a6: int = 0
     b6: int = 0
     c6: int = 0
@@ -214,6 +215,11 @@ pub struct HostAlias {
     dns: bool = false
 }
 
+pub struct Upstream {
+    name: String
+    port: int
+}
+
 // Both config versions normalize to the same exact endpoint table. The
 // old per-port projection is retained only for the v1 compatibility tests;
 // actual TCP routing never uses it. V2 UDP selects an explicit direct subset.
@@ -221,12 +227,45 @@ pub struct RoutePlan {
     targets: Vec[Target] = []
     multiAddress: bool = false
     ipv6: bool = false
+    // Compatibility projection for the original singular upstream and v1 tests.
+    // Ordinary dialing uses the exact per-target index into upstreams.
     upstreamPort: int = 0
     upstreamTargets: Vec[int] = []
+    upstreams: Vec[Upstream] = []
+    namedUpstreams: bool = false
     hostAliases: Vec[HostAlias] = []
     dnsPort: int = 0
     dnsTimeoutMs: int = 0
     udpTargets: Vec[Target] = []
+}
+
+// Exact spelling selects the one explicitly configured label. A zero index
+// never silently chooses a different nonempty outbound.
+pub fn upstreamIndex(upstreams: []Upstream, name: str) -> int {
+    for i in 0..upstreams.len() {
+        if upstreams[i].name == name { return i + 1 }
+    }
+    return 0
+}
+
+pub fn hasUpstreamPort(plan: RoutePlan, port: int) -> bool {
+    if port <= 0 { return false }
+    for i in 0..plan.upstreams.len() { if plan.upstreams[i].port == port { return true } }
+    return false
+}
+
+pub fn isDirect(target: Target) -> bool {
+    return !target.chained && target.upstreamIndex == 0
+}
+
+// Zero is direct, negative is an inconsistent/unavailable route. Do not
+// convert an invalid chained index or target into an ordinary direct dial.
+pub fn hopPort(plan: RoutePlan, target: Target) -> int {
+    if isDirect(target) { return 0 }
+    if !target.chained || target.upstreamIndex < 1 || target.upstreamIndex > plan.upstreams.len() { return -1 }
+    let port = plan.upstreams[target.upstreamIndex - 1].port
+    if port < 1 || port > 65535 { return -1 }
+    return port
 }
 
 pub fn legacyPlan(ports: []int) -> RoutePlan {
