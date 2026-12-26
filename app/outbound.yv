@@ -81,20 +81,27 @@ pub fn resolve(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> int !
         route.targetIndex(routing.targets, route.loopbackIp(), routing.dnsPort) != 0 ||
         routing.dnsPort == routing.upstreamPort { return err(.InvalidArgument) }
     let port = routing.targets[index - 1].port
-    var ips: Vec[int] = []
+    let family6 = routing.targets[index - 1].ip == 0
+    if family6 && (!routing.multiAddress || !routing.ipv6) { return err(.InvalidArgument) }
+    var group: Vec[Target] = []
     for i in 0..routing.hostAliases.len() {
         let member: &HostAlias = &routing.hostAliases[i]
         if member.dns && member.requestedPort == a.requestedPort && route.sameAscii(member.host, a.host) {
             if member.targetIndex < 1 || member.targetIndex > routing.targets.len() { return err(.InvalidArgument) }
             let target = routing.targets[member.targetIndex - 1]
-            if target.port != port || !route.validIp(target.ip) { return err(.InvalidArgument) }
-            ips.push(target.ip)
+            if target.port != port || (target.ip == 0) != family6 { return err(.InvalidArgument) }
+            if family6 {
+                if !ip6.valid(route.address6(target)) { return err(.InvalidArgument) }
+            } else if !route.validIp(target.ip) { return err(.InvalidArgument) }
+            group.push(target)
         }
     }
     // After the entire answer set is validated, choose the first observed
-    // exact numeric identity, once. Never resolve again or retry another.
-    let ip = try dns.resolveAllowed(a.host, ips, routing.dnsPort, routing.dnsTimeoutMs, end)
-    let selected = route.targetIndex(routing.targets, ip, port)
+    // exact numeric family/address identity once, from this authority's
+    // actual configured target set. No second query or alternate route.
+    let member = try dns.resolveTargets(a.host, group, family6, routing.dnsPort, routing.dnsTimeoutMs, end)
+    if member < 1 || member > group.len() { return err(.InvalidArgument) }
+    let selected = route.targetIndexOf(routing.targets, group[member - 1])
     if selected == 0 { return err(.InvalidArgument) }
     return selected
 }

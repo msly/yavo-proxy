@@ -134,7 +134,7 @@ curl -qfsS --noproxy '' --socks5 127.0.0.1:18081 http://127.0.0.1:18080/probe.tx
 - v2 用 `targets` 替换 v1 的 `targetIp` 和 `targetPorts`（不能混用）；`routes` 必填，且精确覆盖每个端点。保留 `version`、`protocol`、`listenPort`、`timeoutMs` 及其余 TCP 可选配置的严格 JSON 约定。每个配置最多16个唯一规范数值端点；未开启 IPv6 时仅 IPv4:port。端口相同不等于同一端点。JSON转义解码后比较完整身份，拒绝重复、未知路线、缺失路线、别名冲突及 v1/v2 混写。CLI/v1 默认及旧字段保持原仅回环策略（未授权其它地址拒绝）。
 - 数字地址必须规范四段十进制，各段0..255、无前导零和替代表示；拒绝0/8、224..255首段（多播/保留）、末段255（保守拒绝广播拼写）、任意范围/子网/通配；未开启下节策略时拒绝 IPv6。具体子网广播/本机路由由 OS 网络配置决定，不宣称识别每个网络的定向广播；TCP不启广播。非回环地址也只允许操作者明确逐项列入，无自动网络发现、无默认放行。IPv4 默认监听、受信上游和 DNS 解析器仍固定为 `127.0.0.1`；冲突检查基于完整 IP:port，包括系统分配监听端口，不能连接自己的监听端点。与另一个 IP 使用相同端口合法。受信上游的实际网络行为不受本程序控制。
 - `routes`、`hostAliases`、`dnsHosts` 的键改为完整规范数字 authority，静态名称仍唯一映射一个数字端点。HTTP CONNECT、普通 GET/HEAD、SOCKS5 CONNECT 共用一个归一后的 TCP 目标表与选择/拨号路径；无按 port 单独回退，无选择同端口另一目标。v2 不支持 UDP ASSOCIATE：`udpAssociate:true` 在启动前拒绝；旧 v1 的独立回环 UDP 合同不变。
-- v2 的可选 DNS 配置沿用 `dnsResolver`（本机 TCP DNS A 服务）和 `dnsHosts`。同一个完整虚拟 hostname:port 可以在 v2 明确关联多个不同 IP、但相同**实际目标端口**的记录。例如：
+- v2 的 A-only 可选 DNS 配置沿用 `dnsResolver`（本机 TCP DNS 服务）和 `dnsHosts`；显式 AAAA 配置独立见下节。同一个完整虚拟 hostname:port 可以在 v2 明确关联多个不同 IP、但相同**实际目标端口**的记录。例如：
 
 ```json
 "dnsResolver": {"ip": "127.0.0.1", "port": 1053, "timeoutMs": 500},
@@ -184,13 +184,44 @@ curl -qfsS --noproxy '' --socks5 127.0.0.1:18081 http://127.0.0.1:18080/probe.tx
   已开启但非法或未授权返回02。直连 BND 由 `net.localEndpoint` 返回实际本地端点
   并编码 ATYP。受信 `127.0.0.1` SOCKS5 上游可接收 ATYP04；仅成功完整且合法数值
   BND 后确认。上游报告不代表能认证其远端行为，失败或异常 BND 不回退直连。
-- 静态 `hostAliases` 可选择 IPv6 端点；受控 TCP DNS 仍仅 A/IN，`dnsHosts` 若引用
-  IPv6 在启动前明确拒绝（无 AAAA 或系统解析回退）。v2 UDP 仍拒绝，v1 UDP、
-  认证、握手/会话、半关闭、HTTP 请求边界不变。
+- 静态 `hostAliases` 可选择 IPv6 端点；旧 `dnsHosts` 仍仅 A/IN，若引用
+  IPv6 在启动前按原合同拒绝。需要显式 AAAA 时使用下文独立的 `dnsHosts6`。
+  v2 UDP 仍拒绝，v1 UDP、认证、握手/会话、半关闭、HTTP 请求边界不变。
 - `tests/ipv6_loopback.py` 自建 `::1` / `127.0.0.1` 服务，验证双栈同端口身份、
   ATYP04/BND、IPv6-only 入站、认证、拒绝、上游无回退、低 FD、超时，以及实际
-  curl 普通 HTTP、HTTPS 正确/错误 CA。未连接真正非回环 IPv6，未支持 AAAA 或
-  IPv6 UDP，未验证其他平台。
+  curl 普通 HTTP、HTTPS 正确/错误 CA。未连接真正非回环 IPv6，未支持 IPv6 UDP，未验证其他平台。
+
+### 显式受控 AAAA 名称（仅 v2 + IPv6）
+
+使用新字段 `dnsHosts6`，不把既有 `dnsHosts` 的 IPv4/IN/A 合同暗改为双栈查询。
+下例请求 `files.example.test:80` 时，向操作者自行部署的本机 127.0.0.1:53530 TCP
+DNS 解析服务发起一次 IN/AAAA；只授权实际由操作者运行的 `[::1]:18080`，
+不会因 DNS 回答而增加目标或改变端口：
+
+```json
+{
+  "version": 2, "protocol": "http", "listenPort": 18081,
+  "timeoutMs": 30000, "ipv6": true, "httpForward": true,
+  "targets": ["[::1]:18080"],
+  "routes": {"[::1]:18080": "direct"},
+  "dnsResolver": {"ip": "127.0.0.1", "port": 53530, "timeoutMs": 800},
+  "dnsHosts6": {"[::1]:18080": "files.example.test:80"}
+}
+```
+
+- `dnsHosts6` 键必须是目标表中已启用且明确授权的规范 IPv6 数值 endpoint；
+  `dnsHosts` 同一配置仍可授权不同虚拟 authority 的 IPv4。一个完整的大小写无关
+  hostname:port 不允许属于两个族、静态和动态，或映射到不同实际端口。没有
+  Happy Eyeballs、A/AAAA 自动合并、回退、二次查询、候选地址重试、TTL 缓存或 DNSSEC。
+- 按 RFC 1035 TCP 帧及 RFC 3596 的 IN/AAAA 类型28、16字节地址，沿用原解析器的
+  512字节帧、1..16个同名答案、完整问题回显、受限 owner 指针和原始握手/解析期限。
+  每条记录均验证完整128位地址在该 authority 的同族目标集合；IPv4-mapped、零地址、
+  组播、链路本地、跨族、未授权（即使另一条授权了）、畸形或尾随均整帧拒绝。
+  完整验证后按服务器线序首个地址选择既有目标与既有 route，绝不重新解析或按端口兜底。
+- 真实回归涵盖 HTTP CONNECT、SOCKS5 域名 CONNECT、普通 curl GET/HEAD、两个入口
+  的 HTTPS DNS SAN/正确或错误 CA、同端口 IPv4/IPv6 目标、真实 SOCKS IPv6 BND、
+  选定本机上游 ATYP04、低 FD、拒绝和恢复。未测试实际非回环 IPv6。TLS 包裹 SOCKS
+  上游入口使用同一选择逻辑，仍要求所有配置目标走显式上游且只支持 CONNECT。
 
 ### 显式名称别名（静态，本机，不进行 DNS）
 
@@ -233,7 +264,7 @@ curl -qfsS --noproxy '' --socks5 127.0.0.1:18081 http://127.0.0.1:18080/probe.tx
 
 - 必须先有 `targetIp: "127.0.0.1"` 与包含 18080 的 `targetPorts`。两字段均须存在；解析器 IP 必须严格为回环字面值，TCP 端口不得与监听、授权目标或上游冲突。`timeoutMs` 为 1..60000ms，不能延长原会话握手期限。不读取系统 DNS、hosts、搜索后缀或环境变量；未开启这两个字段时无 DNS 网络行为。
 - `dnsHosts` 与原静态 `hostAliases` 共用规范化授权和同样严格的字段解码：各最多16个（每个授权实际端口至多一个静态名、一个待解析名），任何两条完整虚拟 host:port 不能 ASCII 大小写等价。不同名称可以指向同一个已授权实际端口。客户端发来的名称只作为选择条件；实际查询的是启动时持有的匹配配置名称，转为 ASCII 小写。完整协议头、Host、类型、目标和请求体等校验均先于查询。数字/静态名称路径不查询 DNS，UDP 仍只允许数字 IPv4。无需提示或隐式解析其他名称。
-- 此为 [RFC 1035 §4.1、§4.2.2](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.2.2) 的明示受限子集：每条动态名称连接最多新建一个到固定 TCP 解析器的连接，确认实际对端；单个标准 IN/A 问题和一个 2 字节长度前缀的回复帧（最多512字节）。只接受成功且非截断、匹配事务 ID、完整问题和值、1..16 个同名 A/IN/4B 记录，无额外/权威 section；owner 必须是完整匹配名或直接指向问题名的 `C00C` 压缩指针。不遍历任意指针、不追 CNAME/别名、不支持 AAAA/EDNS/UDP/fallback/重试；不处理任意多条消息。专用 TCP 单事务 ID 为1，不是密码随机性或 DNSSEC；操作者必须信任此本机服务，防伪造/认证不是本实现的保证。
+- 此为 [RFC 1035 §4.1、§4.2.2](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.2.2) 的明示受限子集：每条动态名称连接最多新建一个到固定 TCP 解析器的连接，确认实际对端；单个标准 IN/A 问题和一个 2 字节长度前缀的回复帧（最多512字节）。只接受成功且非截断、匹配事务 ID、完整问题和值、1..16 个同名 A/IN/4B 记录，无额外/权威 section；owner 必须是完整匹配名或直接指向问题名的 `C00C` 压缩指针。旧 `dnsHosts` 不支持 AAAA（新 `dnsHosts6` 的明示分支见上节）；不遍历任意指针、不追 CNAME/别名、不支持 EDNS/UDP/fallback/重试；不处理任意多条消息。专用 TCP 单事务 ID 为1，不是密码随机性或 DNSSEC；操作者必须信任此本机服务，防伪造/认证不是本实现的保证。
 - **v1 的授权结果集合只有 127.0.0.1；v2 可选择当前完整名称绑定的多个已授权数字 IPv4。** 多条合法重复 A 记录可接受；任意未知或未属于本完整 authority 的授权地址（即使同组包含允许地址）整组失败。这样解析名称并不能扩展原数值 IP 或端口授权。DNS 连接先 Drop，再以该确认过的固定数值端点拨号（direct 或通过原明确 SOCKS5 上游），不重新解析、不回退、不缓存 TTL。此能力不是更广公网域名转发。v2 精确多地址策略见上文；非回环实际网络拨号仍未实测。
 - 解析器异常、EOF、畸形/超限帧、无记录、未授权结果、网络失败，在 HTTP 为502（超时504），SOCKS5 为01；拒绝前不拨目标或上游。未知名称/端口按原403/02等拒绝、不发查询。短读不续期。使用现有 TCP 期限限定连接、读写和资源寿命；不启子进程，也不声称能取消 OS 的任意 `getaddrinfo`。对端在截止后可能继续运行，本端不再保留 DNS socket。
 - TLS 仍是不解析载荷/SNI/证书的透传；客户端应使用原主机名校验证书。普通 HTTP GET/HEAD 也走同一授权和确认结果路径，其原单次请求/响应期限不变。
@@ -413,6 +444,7 @@ python3 -B tests/dns_loopback.py ./out/yavo-proxy
 python3 -B tests/endpoints_loopback.py ./out/yavo-proxy
 python3 -B tests/auth_loopback.py ./out/yavo-proxy
 python3 -B tests/ipv6_loopback.py ./out/yavo-proxy
+python3 -B tests/dns6_loopback.py ./out/yavo-proxy
 ```
 
 这些 Python 夹具启动自己的代理与 IPv4/IPv6 回环后端，所有测试数据在本机产生；若系统装有 curl，再用真实客户端跑一轮。输出 JSON 包含每个结果、双向数据摘要及 Linux 可观测的 FD 前后数。测试进程退出，不留后台服务。上述普通入口源码无需网络、额外注册表或新编译器能力；仅依赖既有内嵌标准库。独立 TLS 入口的可信外部依赖和候选编译器要求见单独指南。
@@ -423,9 +455,9 @@ python3 -B tests/ipv6_loopback.py ./out/yavo-proxy
 
 `.github/workflows/ci.yml` 的 pin 保持
 `msly/yavo@bd761b564bec48729dc22a3157fea4eb7ac9fa0b`（NET07/08 已验收合入）。Linux x86-64 从精确提交的公开 C 种子
-及锁定 Zig 构建实际编译器、验证种子固定点，保留格式、check、13 项原生项目测试
+及锁定 Zig 构建实际编译器、验证种子固定点，保留格式、check、14 项原生项目测试（原13项保留）
 及项目默认构建，并将最终 Release 实际构建一次。默认/Release 两产物分别跑
-上文全部15个回环脚本（202组），强制核对测试清单、状态、curl 和实际 Release
+上文全部16个回环脚本（原202组+新9组），强制核对测试清单、状态、curl 和实际 Release
 哈希。成功门后打包这一份实际测试过的 Release，绝不重新编译替代产物。
 `tools/package-smoke.py` 在同一 Linux runner 的新解包目录里使用空 HOME、
 明确 PATH 与子进程环境，实际验证 HTTP/SOCKS5/HTTPS、v2多地址、认证、配置拒绝、

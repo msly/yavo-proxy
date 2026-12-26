@@ -1,0 +1,80 @@
+use config
+use dns
+use route
+use ip6
+use protocol
+use socks5
+
+fn doc(extra: str) -> String {
+    return format("{\"version\":2,\"ipv6\":true,\"protocol\":\"http\",\"listenPort\":0,\"timeoutMs\":1000,\"targets\":[\"127.0.0.1:1234\",\"[::1]:1234\",\"[2001:db8::1]:1234\"],\"routes\":{\"127.0.0.1:1234\":\"direct\",\"[::1]:1234\":\"direct\",\"[2001:db8::1]:1234\":\"direct\"}${extra}}")
+}
+
+fn rejects(extra: str, code: str) -> bool {
+    let _ = config.parse(doc(extra)) catch e { return e.code == code }
+    return false
+}
+
+fn response(q: []byte, values: []Ip6, pointer: bool) -> Vec[byte] {
+    var out: Vec[byte] = [0, 1, 129, 128, 0, 1, 0, byte(values.len()), 0, 0, 0, 0]
+    for i in 12..q.len() { out.push(q[i]) }
+    for ip in values {
+        if pointer {
+            out.push(192)
+            out.push(12)
+        } else {
+            for i in 12..q.len() - 4 { out.push(q[i]) }
+        }
+        for b in [byte(0), byte(28), byte(0), byte(1), byte(0), byte(0), byte(0), byte(1), byte(0), byte(16)] { out.push(b) }
+        ip6.appendWire(ip, &out)
+    }
+    return out
+}
+
+fn main() {
+    let resolver = ",\"dnsResolver\":{\"ip\":\"127.0.0.1\",\"port\":5555,\"timeoutMs\":200}"
+    let aliases = ",\"dnsHosts6\":{\"[::1]:1234\":\"Dns.Test:443\",\"[2001:db8::1]:1234\":\"DNS.TEST:443\"}"
+    let c = config.parse(doc(format("${resolver}${aliases},\"dnsHosts\":{\"127.0.0.1:1234\":\"dns.test:8443\"}"))) catch _ { panic("AAAA config") }
+    let d = route.selectAuthority(c.targetPorts, c.routing, "DNS.TEST:443")
+    let a = route.selectAuthority(c.targetPorts, c.routing, "DNS.TEST:8443")
+    assert(d.targetIndex == 2 && d.dnsIndex > 0 && a.targetIndex == 1 && a.dnsIndex > 0)
+    assert(route.selectAuthority(c.targetPorts, c.routing, "dns.test:444").port == 0)
+    assert(protocol.checkHead("CONNECT DNS.TEST:443 HTTP/1.1\r\nHost: dns.test:443\r\n\r\n", c.targetPorts, c.routing, false).dnsIndex == d.dnsIndex)
+    let h: Vec[byte] = [5, 1, 0, 3]
+    let host: Vec[byte] = [8, 100, 110, 115, 46, 116, 101, 115, 116, 1, 187]
+    assert(socks5.requestCode(h, host, c.targetPorts, c.routing).dnsIndex == d.dnsIndex)
+    assert(rejects(aliases, "dns-config-pair"))
+    assert(rejects(resolver, "dns-config-pair"))
+    assert(rejects(format("${resolver},\"dnsHosts\":{\"[::1]:1234\":\"dns.test:443\"}"), "dns-ipv6-unsupported"))
+    assert(rejects(format("${resolver},\"dnsHosts6\":{\"127.0.0.1:1234\":\"dns.test:443\"}"), "dns-ipv4-in-aaaa"))
+    assert(rejects(format("${resolver}${aliases},\"dnsHosts\":{\"127.0.0.1:1234\":\"dns.test:443\"}"), "dns-family-conflict"))
+    assert(rejects(format("${resolver}${aliases},\"hostAliases\":{\"127.0.0.1:1234\":\"dns.test:443\"}"), "duplicate-host-alias"))
+
+    let q = dns.query6("Dns.Test") catch _ { panic("AAAA question") }
+    let expected: Vec[byte] = [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 100, 110, 115, 4, 116, 101, 115, 116, 0, 0, 28, 0, 1]
+    assert(q.len() == expected.len())
+    for i in 0..q.len() { assert(q[i] == expected[i]) }
+    let one = ip6.loopback()
+    let two = Ip6{a: 536939960, d: 1}
+    let other = Ip6{a: 536939960, d: 2}
+    let mapped = Ip6{c: 65535, d: 2130706433}
+    let allowed: Vec[Target] = [route.target6(one, 1234), route.target6(two, 1234)]
+    let first: Vec[Ip6] = [two, one]
+    let second: Vec[Ip6] = [one, two]
+    let good = response(q, first, true)
+    assert(dns.selectTarget(q, good, allowed, true) == 2)
+    assert(dns.selectTarget(q, response(q, second, false), allowed, true) == 1)
+    for i in 0..good.len() { assert(dns.selectTarget(q, good[0..i], allowed, true) == 0) }
+    let bad: Vec[Ip6] = [one, other]
+    let alias: Vec[Ip6] = [one, mapped]
+    assert(dns.selectTarget(q, response(q, bad, true), allowed, true) == 0)
+    assert(dns.selectTarget(q, response(q, alias, true), allowed, true) == 0)
+    var wrong = response(q, first, true)
+    wrong[q.len() + 3] = 1
+    assert(dns.selectTarget(q, wrong, allowed, true) == 0)
+    var tail = response(q, first, true)
+    tail.push(0)
+    assert(dns.selectTarget(q, tail, allowed, true) == 0)
+    let aQuery = dns.query("Dns.Test") catch _ { panic("A question") }
+    assert(dns.selectTarget(aQuery, good, allowed, true) == 0)
+    println("explicit AAAA policy, complete wire validation and family identity passed")
+}

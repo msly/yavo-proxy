@@ -205,8 +205,8 @@ fn routePlan(text: str, upstream: JsonSpan, mapping: JsonSpan, listen: int,
 
 // Static alias authority is unique across all entries. Only explicit v2
 // DNS records may share a complete virtual authority, and only if every
-// member has the same actual port (DNS supplies an address, not a port).
-fn addHostAliases(text: str, span: JsonSpan, allowed: []Target, dns: bool, multi: bool,
+// member has the same actual port and address family (DNS supplies only an address).
+fn addHostAliases(text: str, span: JsonSpan, allowed: []Target, dns: bool, dns6: bool, multi: bool,
     out: inout Vec[HostAlias]) -> () ! ConfigError {
     if span.start < 0 { return }
     let initial = out.len()
@@ -228,9 +228,10 @@ fn addHostAliases(text: str, span: JsonSpan, allowed: []Target, dns: bool, multi
         after = next
         let pos = absoluteSpan(span, parts[index])
         let value = try stringAt(text, pos)
-        // Only the already implemented A-query contract. Static aliases
-        // may select an IPv6 endpoint, but no DNS AAAA or A-to-v6 fallback.
-        if dns && allowed[index].ip == 0 { return err(issue("dns-ipv6-unsupported", pos.start)) }
+        // dnsHosts is still the original A-only field. AAAA must be
+        // explicitly selected through dnsHosts6; neither can fall back.
+        if dns && !dns6 && allowed[index].ip == 0 { return err(issue("dns-ipv6-unsupported", pos.start)) }
+        if dns6 && allowed[index].ip != 0 { return err(issue("dns-ipv4-in-aaaa", pos.start)) }
         let requested = route.hostnamePort(value)
         if requested == 0 { return err(issue("host-alias-authority", pos.start)) }
         let colon = value.find(":") ?? return err(issue("host-alias-authority", pos.start))
@@ -238,6 +239,9 @@ fn addHostAliases(text: str, span: JsonSpan, allowed: []Target, dns: bool, multi
         for i in 0..out.len() {
             let old: &HostAlias = &out[i]
             if old.requestedPort == requested && route.sameAscii(old.host, host) {
+                if dns && old.dns && (allowed[old.targetIndex - 1].ip == 0) != (allowed[index].ip == 0) {
+                    return err(issue("dns-family-conflict", pos.start))
+                }
                 if !multi || !dns || !old.dns || allowed[old.targetIndex - 1].port != allowed[index].port {
                     return err(issue("duplicate-host-alias", pos.start))
                 }
@@ -317,7 +321,7 @@ fn credentials(text: str, span: JsonSpan) -> Credentials ! ConfigError {
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString()]
     let slots = json.selectObjectStrict(text, keys, 2) catch e { return err(issue(e.code, e.offset)) }
     for i in 0..4 {
         if slots[i].start < 0 { return err(issue("missing-key", 0)) }
@@ -386,7 +390,7 @@ pub fn parse(text: str) -> Config ! ConfigError {
     let policy = try tcpSession(text, slots[10], ms)
     if udp && policy.idleMs != 0 { return err(issue("udp-tcp-session-unsupported", slots[10].start)) }
     var aliases: Vec[HostAlias] = []
-    try addHostAliases(text, slots[11], routing.targets, false, multi, &aliases)
+    try addHostAliases(text, slots[11], routing.targets, false, false, multi, &aliases)
     var httpForward = false
     if slots[12].start >= 0 {
         let span = slots[12]
@@ -398,12 +402,14 @@ pub fn parse(text: str) -> Config ! ConfigError {
         }
         if httpForward && protocol != "http" { return err(issue("http-forward-protocol", span.start)) }
     }
-    if (slots[13].start >= 0) != (slots[14].start >= 0) {
+    if slots[19].start >= 0 && (!multi || !allow6) { return err(issue("dns6-ipv6-opt-in", slots[19].start)) }
+    if (slots[13].start >= 0) != (slots[14].start >= 0 || slots[19].start >= 0) {
         return err(issue("dns-config-pair", 0))
     }
     if slots[13].start >= 0 {
         let spec = try dnsSpec(text, slots[13], listen, routing.upstreamPort, routing.targets)
-        try addHostAliases(text, slots[14], routing.targets, true, multi, &aliases)
+        try addHostAliases(text, slots[14], routing.targets, true, false, multi, &aliases)
+        try addHostAliases(text, slots[19], routing.targets, true, true, multi, &aliases)
         routing.dnsPort = spec.port
         routing.dnsTimeoutMs = spec.timeoutMs
     }

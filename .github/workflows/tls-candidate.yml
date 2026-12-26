@@ -100,6 +100,20 @@ jobs:
           assert rel['status']==san['status']=='passed' and rel['checks']==san['checks']==17 and rel['cases']==san['cases']
           assert rel['binary_sha256']==build['source_binary_sha256'] and san['binary_sha256']==build['sanitized_binary_sha256']
           PY
+      - name: Explicit AAAA over the authenticated TLS hop
+        run: |
+          set -euo pipefail
+          python3 -B tests/tls_dns6_loopback.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" | tee "$RUNNER_TEMP/tls-evidence/aaaa-release.json"
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            python3 -B tests/tls_dns6_loopback.py "$RUNNER_TEMP/tls-san/proxy-tls-san" | tee "$RUNNER_TEMP/tls-evidence/aaaa-san.json"
+          python3 -B - "$RUNNER_TEMP/tls-evidence" <<'PYCODE'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1]); rel=json.loads((p/'aaaa-release.json').read_text()); san=json.loads((p/'aaaa-san.json').read_text())
+          assert rel['status']==san['status']=='passed' and rel['checks']==san['checks']==2 and rel['cases']==san['cases']
+          assert rel['binary_sha256']==json.loads((p/'release.json').read_text())['binary_sha256']
+          assert san['binary_sha256']==json.loads((p/'san.json').read_text())['binary_sha256']
+          PYCODE
       - name: Package the same actual tested TLS binary and verify fresh extraction
         run: |
           set -euo pipefail

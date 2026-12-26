@@ -87,7 +87,7 @@ curl -qfsS --noproxy '' --proxy 'http://[::1]:18081' 'http://[::1]:18080/probe.t
 ```
 
 应得到相同演示正文。可以省略 listenIp，仍用默认 IPv4 入站连接 IPv6 目标。
-只接受明确授权的括号数值 IPv6:端口，静态 hostname 别名可选；不支持 AAAA、
+只接受明确授权的括号数值 IPv6:端口；静态 hostname 别名与显式受控 AAAA（`dnsHosts6`）可选。仍不支持
 IPv6 UDP、地址范围、scope/zone、任意或公共监听。真正非回环连接未验收。
 
 ## 3. 使用自己的配置
@@ -114,6 +114,7 @@ IPv4 非回环边界用合成连接守卫核对参数；IPv6 非回环仅验证�
 | socks5Upstream | 明确本机上游，不允许自动直连兜底 |
 | hostAliases | 静态完整 hostname:port 别名，不查 DNS |
 | dnsResolver、dnsHosts | 显式本机 TCP DNS IN/A，所有答复必须在该名称已授权地址集合 |
+| dnsHosts6 | 仅 v2+ipv6:true，显式 IN/AAAA 同族、同 authority 授权；无 A/AAAA 自动回退 |
 | httpForward | HTTP 单请求 GET/HEAD 明确 opt-in；CONNECT 不改变 |
 | udpAssociate | 仅 SOCKS5 v1 显式 opt-in、精确回环 UDP 源及后端 |
 | maxDispatchMs | 满队列新连接关闭、超龄在出队时丢弃；不是硬准入期限 |
@@ -125,7 +126,7 @@ v1/v2 旧行为不变；配置严格拒绝未知键、重复键、错类型和�
 不自动读取用户目录或系统 DNS 配置。默认2个 worker、4个用户态排队位置。
 持续流量不会改变原先默认绝对期限；显式 TCP 长会话支持有界最长1小时。
 HTTPS 是标准 CONNECT/SOCKS 隧道上的不透明 TLS 透传，证书校验仍由客户端完成，
-没有原生 TLS 终结。尚未实现或验收：IPv6 AAAA、IPv6 UDP/v2 UDP、TUN、其他代理协议、
+没有原生 TLS 终结。尚未实现或验收：IPv6 UDP/v2 UDP、TUN、其他代理协议、
 完整 HTTP 方法/请求体/持久连接/chunked 响应、通用 DNS、信号排空、跨平台实机、
 真实非回环连接。不得用此候选冒充完整 sing-box。
 
