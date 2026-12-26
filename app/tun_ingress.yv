@@ -26,7 +26,7 @@ pub fn allowed(settings: Config, udp: bool, report: bool) -> bool {
 
 pub fn writeRoutes(routing: RoutePlan) -> bool {
     for target in routing.targets {
-        io.writeAll(format("route=${route.addressText(target)}\\n")) catch _ { return false }
+        io.writeAll(format("route=${route.addressText(target)}\n")) catch _ { return false }
     }
     return true
 }
