@@ -1,0 +1,29 @@
+// Diagnostic only: same checked native.Resource group and exact memory
+// format as main_tls; no connection and no product policy changes.
+use std/{io, native, os}
+fn run() -> int {
+    let pem = io.readAllLimited(65280) catch _ { eprintln("input rejected")
+        return 2 }
+    let host = "tls-native-fixture.test"
+    var encoded: Vec[byte] = [byte(host.len())]
+    for i in 0..host.len() { encoded.push(host[i]) }
+    for i in 0..pem.len() { encoded.push(pem[i]) }
+    println(format("encodedBytes=${encoded.len()}"))
+    var slot: ?native.Resource = none
+    native.openResource("yavo_native_proxy_tls", encoded, &slot) catch e {
+        match e {
+            .External(code) => println(format("resourceExternal=${code}"))
+            .InvalidBuffer => println("resourceInvalidBuffer")
+            .InvalidLength => println("resourceInvalidLength")
+            .InvalidResource => println("resourceInvalidResource")
+        }
+        return 1
+    }
+    println("resourceOpen=0")
+    // Only the existing group owns the native state; ordinary Drop.
+    return 0
+}
+fn main() {
+    let result = run()
+    if result != 0 { os.exit(result) }
+}

@@ -207,6 +207,38 @@ def verified_dependencies(a,s):
     require(actual==d["files"] and allowed<=set(actual) and "include/openssl/ssl.h" in actual and "include/openssl/opensslv.h" in actual,"dependency hash inventory mismatch")
     return d
 
+def diagnose_macos_open(a,s,run,verified):
+    # Diagnostic-only fresh processes: exact signed archives and trusted
+    # shim, no network, no trust changes, no alternate lookup. If the actual
+    # valid CA still fails, preserve all narrow numeric status receipts
+    # before stopping; never interpret a diagnostic failure as a product pass.
+    root=a.work/"open-probe";root.mkdir()
+    c=file(ROOT/"tests/native_tls_open_probe.c")
+    yv=file(ROOT/"tests/native_tls_open_probe.yv")
+    replay=file(ROOT/"tests/native_tls_open_probe.py")
+    shim=file(ROOT/"native/tls_client.c")
+    runtime=file(a.compiler_source/"compiler/runtime/yavo_rt.h")
+    generated=run.evidence/"open-probe-generated.c"
+    native_c=root/"open-c";native_yavo=root/"open-yavo"
+    args=[a.zig,"cc","-target",s["target"],*s["fixed_c_flags"],"-std=c17",
+          "-fno-strict-aliasing","-O0","-g","-I",a.deps/"include"]
+    libs=[shim,a.deps/"libssl.a",a.deps/"libcrypto.a",*s["system_link_libraries"]]
+    run.run("open-direct-link",[*args,c,*libs,"-o",native_c],timeout=300)
+    run.run("open-yavo-emit",[a.compiler,"native-emit-c",yv,"-o",generated,"--resource","yavo_native_proxy_tls"],timeout=120)
+    run.run("open-yavo-link",[*args,"-DYV_ALLOC_CHECK","-I",runtime.parent,generated,*libs,"-o",native_yavo],timeout=300)
+    class ProbeRun:
+        def __init__(self,label):self.label=label
+        def run(self,name,argv,**kw):return run.run(self.label+"-"+name,argv,**kw)
+    abi={p.name:native_tools.inspect_macho(p,ProbeRun(p.name)) for p in (native_c,native_yavo)}
+    require(verified_dependencies(a,s)["files"]==verified["files"],"diagnostic dependency bytes changed")
+    write_json(run.evidence/"open-probe-identities.json",dict(
+        sources={p.name:sha(p) for p in (c,yv,replay,shim,runtime,generated)},
+        input_dependency_sha256=verified["files"],compiler_sha256=sha(a.compiler),
+        binary_sha256={p.name:sha(p) for p in (native_c,native_yavo)},abi=abi,
+        scope="actual native narrow trust-open diagnostic; no network or product pass"))
+    run.run("open-probe",[sys.executable,"-B",replay,"--app",ROOT,"--c",native_c,
+        "--yavo",native_yavo,"--openssl",a.fixture_openssl],timeout=120)
+
 def native(a,s,run,identity):
     require(a.deps and a.compiler and a.fixture_openssl,"explicit checked local deps/native compiler/fixture OpenSSL required")
     seed=json.loads(file(a.compiler.parent/"receipt.json").read_text())
@@ -219,6 +251,7 @@ def native(a,s,run,identity):
             seed["c1"]["sha256"]==seed["c2"]["sha256"]==seed["seed"]["sha256"],"compiler/seed fixed-point bytes differ")
     deps=verified_dependencies(a,s)
     before=deps["files"].copy()
+    if a.platform=="macos-arm64":diagnose_macos_open(a,s,run,deps)
     out=a.work/"binaries";out.mkdir();suffix=native_settings["exe"]
     # Ordinary frontend and compiler-created output remain the exact old path.
     ordinary=out/("yavo-proxy"+suffix)
