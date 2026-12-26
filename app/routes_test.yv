@@ -1,0 +1,32 @@
+use config
+use route
+
+fn document(extra: str) -> String {
+    return format("{\"version\":1,\"protocol\":\"socks5\",\"listenPort\":0,\"timeoutMs\":1000,\"targetIp\":\"127.0.0.1\",\"targetPorts\":[1234,4321]${extra}}")
+}
+
+fn rejected(extra: str, code: str) -> bool {
+    let _ = config.parse(document(extra)) catch e { return e.code == code && e.offset >= 0 }
+    return false
+}
+
+fn main() {
+    let direct = config.parse(document("")) catch _ { panic("legacy config") }
+    assert(direct.routing.upstreamPort == 0 && direct.routing.upstreamTargets.len() == 0)
+    let explicit = config.parse(document(",\"routes\":{\"1234\":\"direct\",\"4321\":\"direct\"},\"udpAssociate\":true")) catch _ { panic("direct routes") }
+    assert(explicit.udpAssociate && explicit.routing.upstreamPort == 0)
+    let hop = ",\"socks5Upstream\":{\"name\":\"local-Hop_1\",\"ip\":\"127.0.0.1\",\"port\":2222}"
+    let routes = ",\"routes\":{\"1234\":\"direct\",\"4321\":\"local-Hop_1\"}"
+    let routed = config.parse(document(format("${hop}${routes}"))) catch _ { panic("routes") }
+    assert(routed.routing.upstreamPort == 2222 && routed.routing.upstreamTargets.len() == 1)
+    assert(!route.viaUpstream(routed.routing, 1234) && route.viaUpstream(routed.routing, 4321))
+    assert(!route.viaUpstream(routed.routing, 2222))
+    assert(rejected(hop, "missing-routes"))
+    assert(rejected(routes, "route-outbound"))
+    assert(rejected(format("${hop},\"routes\":{\"1234\":\"direct\"}"), "missing-route"))
+    assert(rejected(format("${hop},\"routes\":{\"1234\":\"direct\",\"4321\":\"direct\"}"), "unused-upstream"))
+    assert(rejected(format("${hop}${routes},\"udpAssociate\":true"), "udp-upstream-unsupported"))
+    assert(rejected(format("${hop},\"routes\":{\"1234\":\"direct\",\"4321\":\"local-Hop_1\",\"2222\":\"direct\"}"), "unknown-key"))
+    assert(rejected(format("${hop},\"routes\":{\"1234\":\"direct\",\"4321\":\"local-Hop_1\",\"\\u0034321\":\"direct\"}"), "duplicate-key"))
+    println("explicit named route selection passed")
+}

@@ -2,6 +2,7 @@ use std/{iter, net, strings, tcp}
 use relay
 use route
 use udp_assoc
+use outbound
 
 // Only method 0, no authentication. The caller limits the listener to IPv4
 // loopback and compares every request against an operator-selected endpoint.
@@ -39,29 +40,13 @@ pub fn requestCode(head: []byte, address: []byte, allowed: []int) -> Decision {
     return Decision{code: 0, port: port}
 }
 
-// Never read ahead of a protocol field. Coalesced tunnel data remains in TCP
-// for the shared relay. A short read is not EOF and does not renew the budget.
-fn readExact(client: Stream, need: int, end: int) -> Vec[byte] ! tcp.Error {
-    var out: Vec[byte] = []
-    out.reserve(need)
-    var chunk: Vec[byte] = []
-    chunk.reserve(need)
-    while out.len() < need {
-        let ms = try relay.remaining(end)
-        let n = try net.readInto(client, &chunk, need - out.len(), ms)
-        if n == 0 { return err(.Closed) }
-        for i in 0..n { out.push(chunk[i]) }
-    }
-    return out
-}
-
 fn readAddress(client: Stream, atyp: byte, end: int) -> Vec[byte] ! tcp.Error {
-    if atyp == 1 { return readExact(client, 6, end) }
-    if atyp == 4 { return readExact(client, 18, end) }
+    if atyp == 1 { return relay.readExact(client, 6, end) }
+    if atyp == 4 { return relay.readExact(client, 18, end) }
     if atyp == 3 {
-        var prefix = try readExact(client, 1, end)
+        var prefix = try relay.readExact(client, 1, end)
         let n = int(prefix[0])
-        let rest = try readExact(client, n + 2, end)
+        let rest = try relay.readExact(client, n + 2, end)
         for i in 0..rest.len() { prefix.push(rest[i]) }
         return prefix
     }
@@ -87,22 +72,30 @@ pub fn boundReply(ip: str, port: int) -> Vec[byte] ! tcp.Error {
     return msg
 }
 
+// Direct success reports our actual local endpoint; chained success relays
+// the upstream server's validated BND endpoint, not the intervening TCP socket.
+fn tunnelReply(tunnel: Tunnel) -> Vec[byte] ! tcp.Error {
+    if tunnel.boundPort != 0 { return boundReply("127.0.0.1", tunnel.boundPort) }
+    let bound = try net.localEndpoint(tunnel.peer)
+    return boundReply(bound.ip, bound.port)
+}
+
 fn fail(client: Stream, code: byte) {
     let msg: Vec[byte] = [5, code, 0, 1, 0, 0, 0, 0, 0, 0]
     let _ = net.write(client, msg, 100)
 }
 
-pub fn serveOne(client: Stream, allowed: []int, end: int, udpEnabled: bool) {
-    let greeting = readExact(client, 2, end) catch _ { return }
+pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, end: int, udpEnabled: bool) {
+    let greeting = relay.readExact(client, 2, end) catch _ { return }
     if greeting[0] != 5 { return }
-    let methods = readExact(client, int(greeting[1]), end) catch _ { return }
+    let methods = relay.readExact(client, int(greeting[1]), end) catch _ { return }
     let method = selectMethod(methods)
     let chosen: Vec[byte] = [5, method]
     let ms = relay.remaining(end) catch _ { return }
     net.write(client, chosen, ms) catch _ { return }
     if method != 0 { return }
 
-    let head = readExact(client, 4, end) catch _ {
+    let head = relay.readExact(client, 4, end) catch _ {
         fail(client, 1)
         return
     }
@@ -115,6 +108,12 @@ pub fn serveOne(client: Stream, allowed: []int, end: int, udpEnabled: bool) {
         return
     }
     if udpEnabled && head[1] == 3 {
+        // The parser already rejects this combination; keep the handler
+        // fail-closed even if a future internal caller constructs a plan.
+        if routing.upstreamPort != 0 || routing.upstreamTargets.len() != 0 {
+            fail(client, 7)
+            return
+        }
         let udp = udp_assoc.requestCode(head, address, allowed)
         if udp.code != 0 {
             fail(client, udp.code)
@@ -144,22 +143,13 @@ pub fn serveOne(client: Stream, allowed: []int, end: int, udpEnabled: bool) {
         return
     }
 
-    // The dial endpoint is never assembled from client-controlled bytes.
-    let left = relay.remaining(end) catch _ {
+    // A selected upstream must fully accept the CONNECT before we reply.
+    // A direct dial is never a fallback after a failed upstream handshake.
+    let tunnel = outbound.connect(allowed, routing, decision.port, end) catch _ {
         fail(client, 1)
         return
     }
-    let peer = net.connect(Endpoint{ip: "127.0.0.1".toString(), port: decision.port}, left) catch _ {
-        // tcp.Error does not classify all platform-specific connection errors.
-        // Report general SOCKS failure, not an unproven specific OS diagnosis.
-        fail(client, 1)
-        return
-    }
-    let bound = net.localEndpoint(peer) catch _ {
-        fail(client, 1)
-        return
-    }
-    let response = boundReply(bound.ip, bound.port) catch _ {
+    let response = tunnelReply(tunnel) catch _ {
         fail(client, 1)
         return
     }
@@ -168,5 +158,5 @@ pub fn serveOne(client: Stream, allowed: []int, end: int, udpEnabled: bool) {
         return
     }
     net.write(client, response, replyMs) catch _ { return }
-    let _ = relay.exchange(client, peer, end)
+    let _ = relay.exchange(client, tunnel.peer, end)
 }

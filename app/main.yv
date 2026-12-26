@@ -50,7 +50,7 @@ fn run() -> int {
     if deadline < 0 { deadline = 30000 }
     if dispatch < 0 { dispatch = 0 }
     let targets: Vec[int] = [backend]
-    return serve(Config{targetPorts: targets, listenPort: listen, timeoutMs: deadline, socks: mode == 1, maxDispatchMs: dispatch, udpAssociate: udp})
+    return serve(Config{targetPorts: targets, listenPort: listen, timeoutMs: deadline, socks: mode == 1, maxDispatchMs: dispatch, udpAssociate: udp, routing: RoutePlan{}})
 }
 
 fn createServer(dispatch: int) -> Server ! tcp.Error {
@@ -67,7 +67,7 @@ fn serve(settings: sink Config) -> int {
         eprintln("listener port unavailable")
         return 1
     }
-    if route.selectPort(settings.targetPorts, bound) != 0 {
+    if route.selectPort(settings.targetPorts, bound) != 0 || settings.routing.upstreamPort == bound {
         eprintln("upstream must not be the listener")
         return 2
     }

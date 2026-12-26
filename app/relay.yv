@@ -6,6 +6,22 @@ pub fn remaining(end: int) -> int ! tcp.Error {
     return ms
 }
 
+// Never read ahead of a protocol field. Coalesced tunnel data remains in TCP
+// for the shared relay. A short read is not EOF and does not renew the budget.
+pub fn readExact(client: Stream, need: int, end: int) -> Vec[byte] ! tcp.Error {
+    var out: Vec[byte] = []
+    out.reserve(need)
+    var chunk: Vec[byte] = []
+    chunk.reserve(need)
+    while out.len() < need {
+        let ms = try remaining(end)
+        let n = try net.readInto(client, &chunk, need - out.len(), ms)
+        if n == 0 { return err(.Closed) }
+        for i in 0..n { out.push(chunk[i]) }
+    }
+    return out
+}
+
 // One reader and one writer per socket, with separate per-direction buffers.
 // Do not retry a failed whole write: an unknown prefix may already be sent.
 fn pump(src: &Stream, dst: &Stream, end: int) -> int {

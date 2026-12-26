@@ -1,0 +1,55 @@
+use std/{net, tcp}
+use route
+use relay
+
+pub struct Tunnel {
+    peer: Stream
+    // Zero means direct: the SOCKS server will query peer.localEndpoint.
+    // A chained success carries the trusted upstream SOCKS5 BND.PORT,
+    // accepted only with an exact 127.0.0.1 IPv4 BND address.
+    boundPort: int = 0
+}
+
+fn loopback(port: int) -> Endpoint {
+    return Endpoint{ip: "127.0.0.1".toString(), port: port}
+}
+
+fn handshake(peer: Stream, destination: int, end: int) -> int ! tcp.Error {
+    let greet: Vec[byte] = [5, 1, 0]
+    try net.write(peer, greet, try relay.remaining(end))
+    let selected = try relay.readExact(peer, 2, end)
+    if selected[0] != 5 || selected[1] != 0 { return err(.InvalidArgument) }
+
+    // Only the validated operator's numeric IPv4 target can be requested.
+    let connect: Vec[byte] = [5, 1, 0, 1, 127, 0, 0, 1, byte(destination / 256), byte(destination % 256)]
+    try net.write(peer, connect, try relay.remaining(end))
+    let header = try relay.readExact(peer, 4, end)
+    if header[0] != 5 || header[1] != 0 || header[2] != 0 || header[3] != 1 {
+        return err(.InvalidArgument)
+    }
+    let addr = try relay.readExact(peer, 6, end)
+    let bound = int(addr[4]) * 256 + int(addr[5])
+    if addr[0] != 127 || addr[1] != 0 || addr[2] != 0 || addr[3] != 1 || bound == 0 {
+        return err(.InvalidArgument)
+    }
+    return bound
+}
+
+// All paths retain the operator's target whitelist and one absolute session
+// deadline. A routed connection owns just the socket to the configured
+// trusted local proxy; any handshake failure drops it, with no direct retry.
+pub fn connect(allowed: []int, routing: RoutePlan, target: int, end: int) -> Tunnel ! tcp.Error {
+    let destination = route.selectPort(allowed, target)
+    if destination == 0 { return err(.InvalidArgument) }
+    if !route.viaUpstream(routing, destination) {
+        let peer = try net.connect(loopback(destination), try relay.remaining(end))
+        return Tunnel{peer: peer}
+    }
+    let hop = routing.upstreamPort
+    if hop < 1 || hop > 65535 || route.selectPort(allowed, hop) != 0 {
+        return err(.InvalidArgument)
+    }
+    let peer = try net.connect(loopback(hop), try relay.remaining(end))
+    let bound = try handshake(peer, destination, end)
+    return Tunnel{peer: peer, boundPort: bound}
+}

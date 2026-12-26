@@ -8,6 +8,7 @@ pub struct Config {
     socks: bool
     maxDispatchMs: int = 0
     udpAssociate: bool = false
+    routing: RoutePlan
 }
 
 pub struct ConfigError {
@@ -69,12 +70,91 @@ fn targetPorts(text: str, span: JsonSpan, listen: int) -> Vec[int] ! ConfigError
     return ports
 }
 
-// The original six fields are required; dispatch age and UDP are opt-in. No implicit configuration discovery,
+// Nested objects are selected with the same strict scanner. The root depth
+// stays at two, preserving the original nested-value error contract.
+fn absoluteSpan(parent: JsonSpan, child: JsonSpan) -> JsonSpan {
+    if child.start < 0 { return child }
+    return JsonSpan{start: parent.start + child.start, end: parent.start + child.end}
+}
+
+fn outboundName(name: str) -> bool {
+    if name.len() < 1 || name.len() > 32 || name == "direct" { return false }
+    for i in 0..name.len() {
+        let b = name[i]
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') { continue }
+        if i > 0 && ((b >= '0' && b <= '9') || b == '_' || b == '-') { continue }
+        return false
+    }
+    return true
+}
+
+struct UpstreamSpec {
+    name: String
+    port: int
+}
+
+fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []int) -> UpstreamSpec ! ConfigError {
+    let keys = ["name".toString(), "ip".toString(), "port".toString()]
+    let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
+        return err(issue(e.code, span.start + e.offset))
+    }
+    for i in 0..3 {
+        if parts[i].start < 0 { return err(issue("missing-upstream-key", span.start)) }
+    }
+    let namePos = absoluteSpan(span, parts[0])
+    let name = try stringAt(text, namePos)
+    if !outboundName(name) { return err(issue("upstream-name", namePos.start)) }
+    let ipPos = absoluteSpan(span, parts[1])
+    let ip = try stringAt(text, ipPos)
+    if ip != "127.0.0.1" { return err(issue("upstream-ip", ipPos.start)) }
+    let portPos = absoluteSpan(span, parts[2])
+    let port = try numberAt(text, portPos.start, portPos.end, 1, 65535)
+    if port == listen || route.selectPort(allowed, port) != 0 {
+        return err(issue("upstream-port-conflict", portPos.start))
+    }
+    return UpstreamSpec{name: name, port: port}
+}
+
+fn routePlan(text: str, upstream: JsonSpan, mapping: JsonSpan, listen: int,
+    allowed: []int) -> RoutePlan ! ConfigError {
+    if mapping.start < 0 {
+        if upstream.start >= 0 { return err(issue("missing-routes", upstream.start)) }
+        return RoutePlan{}
+    }
+    var name = String{}
+    var port = 0
+    if upstream.start >= 0 {
+        var spec = try upstreamSpec(text, upstream, listen, allowed)
+        port = spec.port
+        name = take(&spec.name)
+    }
+    // Use the already-validated target list as the finite strict field set:
+    // no independent JSON object parser, and decoded duplicate keys (including
+    // escaped decimal digits) retain the library's exact error.
+    var keys: Vec[String] = []
+    for target in allowed { keys.push(format("${target}")) }
+    let slots = json.selectObjectStrict(text[mapping.start..mapping.end], keys, 1) catch e {
+        return err(issue(e.code, mapping.start + e.offset))
+    }
+    var via: Vec[int] = []
+    for i in 0..allowed.len() {
+        if slots[i].start < 0 { return err(issue("missing-route", mapping.start)) }
+        let valuePos = absoluteSpan(mapping, slots[i])
+        let value = try stringAt(text, valuePos)
+        if value == "direct" { continue }
+        if port == 0 || value != name { return err(issue("route-outbound", valuePos.start)) }
+        via.push(allowed[i])
+    }
+    if port != 0 && via.len() == 0 { return err(issue("unused-upstream", upstream.start)) }
+    return RoutePlan{upstreamPort: port, upstreamTargets: via}
+}
+
+// The original six fields are required; dispatch, UDP and routing are opt-in. No implicit configuration discovery,
 // schema fallback, host lookup, or merging with the legacy CLI.
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString()]
     let slots = json.selectObjectStrict(text, keys, 2) catch e { return err(issue(e.code, e.offset)) }
     for i in 0..6 {
         if slots[i].start < 0 { return err(issue("missing-key", 0)) }
@@ -103,7 +183,9 @@ pub fn parse(text: str) -> Config ! ConfigError {
         }
         if udp && protocol != "socks5" { return err(issue("udp-protocol", span.start)) }
     }
-    return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch, udpAssociate: udp}
+    let routing = try routePlan(text, slots[8], slots[9], listen, ports)
+    if udp && routing.upstreamPort != 0 { return err(issue("udp-upstream-unsupported", slots[7].start)) }
+    return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch, udpAssociate: udp, routing: routing}
 }
 
 // Exactly one explicitly selected regular input. Read at most 8192+1 bytes

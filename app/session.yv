@@ -3,6 +3,8 @@ use protocol
 use relay
 use socks5
 use config
+use route
+use outbound
 
 fn textReply(client: Stream, text: str, ms: int) -> () ! tcp.Error {
     var bytes: Vec[byte] = []
@@ -26,7 +28,7 @@ fn reject(client: Stream, code: int) {
     let _ = textReply(client, response, 100)
 }
 
-fn connectTunnel(client: Stream, allowed: []int, head: sink Vec[byte],
+fn connectTunnel(client: Stream, allowed: []int, routing: RoutePlan, head: sink Vec[byte],
     early: []byte, end: int) {
     let request = String.fromUtf8(head) catch _ {
         reject(client, 400)
@@ -38,12 +40,9 @@ fn connectTunnel(client: Stream, allowed: []int, head: sink Vec[byte],
         return
     }
 
-    // Never build a dial target from untrusted HTTP bytes.
-    let left = relay.remaining(end) catch _ {
-        reject(client, 504)
-        return
-    }
-    let peer = net.connect(Endpoint{ip: "127.0.0.1".toString(), port: decision.port}, left) catch e {
+    // Never build a dial target from untrusted HTTP bytes. The shared
+    // outbound path completes the selected upstream handshake first.
+    let tunnel = outbound.connect(allowed, routing, decision.port, end) catch e {
         match e { .Timeout => reject(client, 504), _ => reject(client, 502) }
         return
     }
@@ -54,12 +53,12 @@ fn connectTunnel(client: Stream, allowed: []int, head: sink Vec[byte],
     textReply(client, "HTTP/1.1 200 Connection Established\r\n\r\n", replyMs) catch _ { return }
     if early.len() > 0 {
         let writeMs = relay.remaining(end) catch _ { return }
-        net.write(peer, early, writeMs) catch _ { return }
+        net.write(tunnel.peer, early, writeMs) catch _ { return }
     }
-    let _ = relay.exchange(client, peer, end)
+    let _ = relay.exchange(client, tunnel.peer, end)
 }
 
-fn serveOne(client: Stream, allowed: []int, end: int) {
+fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, end: int) {
     var head: Vec[byte] = []
     var part: Vec[byte] = []
     part.reserve(512)
@@ -81,7 +80,7 @@ fn serveOne(client: Stream, allowed: []int, end: int) {
             let k = head.len()
             if k >= 4 && head[k - 4] == 13 && head[k - 3] == 10 &&
                 head[k - 2] == 13 && head[k - 1] == 10 {
-                connectTunnel(client, allowed, take(&head), part[i + 1..n], end)
+                connectTunnel(client, allowed, routing, take(&head), part[i + 1..n], end)
                 return
             }
             if k >= protocol.headLimit() {
@@ -97,9 +96,9 @@ pub struct Handler: StreamHandler {
     fn handle(self, stream: Stream) -> ServeAction {
         let end = tcp.nowMs() + self.settings.timeoutMs
         if self.settings.socks {
-            socks5.serveOne(stream, self.settings.targetPorts, end, self.settings.udpAssociate)
+            socks5.serveOne(stream, self.settings.targetPorts, self.settings.routing, end, self.settings.udpAssociate)
         } else {
-            serveOne(stream, self.settings.targetPorts, end)
+            serveOne(stream, self.settings.targetPorts, self.settings.routing, end)
         }
         return .Continue
     }

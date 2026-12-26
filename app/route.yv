@@ -28,3 +28,15 @@ pub fn authorityPort(authority: str) -> int {
     if n < 1 || n > 65535 { return 0 }
     return n
 }
+
+// Only the configuration parser admits this plan: every listed target is
+// authorized by targetPorts and explicitly selects the single named SOCKS5
+// upstream instead of direct. Zero/empty preserves the original direct path.
+pub struct RoutePlan {
+    upstreamPort: int = 0
+    upstreamTargets: Vec[int] = []
+}
+
+pub fn viaUpstream(plan: RoutePlan, target: int) -> bool {
+    return selectPort(plan.upstreamTargets, target) != 0
+}
