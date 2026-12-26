@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Gate successful test receipts. Presence alone does not count as passing."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -11,6 +12,23 @@ COUNTS = {
     "host_aliases_loopback": 10, "http_forward_loopback": 9,
     "dns_loopback": 10, "endpoints_loopback": 7, "auth_loopback": 7, "ipv6_loopback": 12, "dns6_loopback": 9, "udp_v2_loopback": 9, "inbounds_loopback": 7,
 }
+# Exact ordered case names, derived from the verified P19 Release
+# receipts at a83b22fe8b9f0bec86c959b3f43154e36f8cff1d. Counts alone
+# cannot tell whether a previous case was replaced or renamed.
+CASE_INVENTORY_SHA256 = "29887e473bcfb53f1194350a4f9ba1f8f8bf918c6b4ea134f8d06768b78f614b"
+EXTRACTED_SUITES = ("dns6_loopback", "udp_v2_loopback", "inbounds_loopback")
+EXTRACTED_CASE_SHA256 = "e4d52ae88be5ee929d659b7daa0b00714bc7119c713f10f9765bb903ddc95b99"
+
+def inventory_sha256(cases):
+    return hashlib.sha256(json.dumps(cases, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+
+def verify_extracted(cases):
+    require(set(cases) == set(EXTRACTED_SUITES) and
+            all(len(cases[name]) == COUNTS[name] for name in EXTRACTED_SUITES) and
+            inventory_sha256(cases) == EXTRACTED_CASE_SHA256,
+            "extracted integration case inventory drift")
+    return sum(len(v) for v in cases.values())
+
 NATIVE = {"app:" + name + "_test.yv" for name in (
     "protocol", "socks5", "config", "relay", "udp_assoc", "routes",
     "session_policy", "host_alias", "http_forward", "dns", "endpoint", "auth", "ip6", "dns6", "udp_v2", "inbounds",
@@ -36,20 +54,24 @@ def check(evidence, profiles):
     result = {}
     for profile in profiles:
         inventory = set()
+        case_lists = {}
         total = 0
-        for suite, minimum in COUNTS.items():
+        for suite, count in COUNTS.items():
             r = json.loads((evidence / f"{profile}-{suite}.json").read_text())
             require(r["status"] == "passed" and r["checks"] == len(r["cases"])
-                    and r["checks"] >= minimum and len(set(r["cases"])) == r["checks"],
+                    and r["checks"] == count and len(set(r["cases"])) == r["checks"] and all(isinstance(name, str) for name in r["cases"]),
                     f"{profile}/{suite}: incomplete or failed")
             if suite in ("loopback", "socks5_loopback"):
                 require(r["curl_available"] is True, f"{profile}/{suite}: curl missing")
             names = {(suite, name) for name in r["cases"]}
             inventory.update(names)
+            case_lists[suite] = r["cases"]
             total += r["checks"]
-        require(len(inventory) == total, "duplicate case")
+        require(len(inventory) == total and total == sum(COUNTS.values()), "duplicate or incomplete case")
+        require(inventory_sha256(case_lists) == CASE_INVENTORY_SHA256, f"{profile}: case names or order drift")
         result[profile] = total
-    return {"status": "passed", "native": len(NATIVE), "profiles": result}
+    return {"status": "passed", "native": len(NATIVE), "profiles": result,
+            "case_inventory_sha256": CASE_INVENTORY_SHA256}
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)

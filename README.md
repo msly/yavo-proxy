@@ -2,11 +2,30 @@
 
 一个用普通 Yavo 模块实现的本地 HTTP/1.1 CONNECT、SOCKS5 CONNECT、显式可选普通 HTTP GET/HEAD 和 UDP ASSOCIATE 代理。它只连接**操作者在启动时明确授权的数值端点**。旧 CLI 与 v1 配置仍仅允许 `127.0.0.1`；显式 v2 可选择有限的完整数值 TCP 端点（默认 IPv4:port；另需 `ipv6:true` 才允许 `[IPv6]:port`，包括操作者明确许可的非回环端点），逐端点选择 direct 或受信本机 SOCKS5 上游。监听默认 `127.0.0.1`，显式 IPv6 模式可选仅 `::1`，没有任意目标、通配监听或默认外连。支持显式入站用户名/密码认证（HTTP Basic 或 SOCKS5 USER/PASS），默认关闭。静态名称别名不查 DNS；可选择受信本机 DNS-over-TCP 解析器，在该名称的预授权数值地址集合内确认并选择目标。v2 尚未验证真实非回环网络拨号，见下文。
 
-本候选需要 Yavo 网络基础库提交 `bd761b564bec48729dc22a3157fea4eb7ac9fa0b`（NET07/08）或提供相同 API 的编译器；其主仓暂存分支已公开，尚待独立主仓验收。已发布的 `v0.7.0-rc.3` 不含这些接口。Linux x86-64 的项目模式已实跑；其他系统未实跑。Python 和 curl 都不是运行代理的依赖。
+普通入口固定 Yavo 网络基础库 `bd761b564bec48729dc22a3157fea4eb7ac9fa0b`（NET07/08，已合入该主仓）；独立 TLS 入口固定实验编译器 `159c6d1683340ed3db8d02ff0abf102d32f900a7`（NET12，不将暂存候选当正式发布）。已发布的 `v0.7.0-rc.3` 不含这些新接口。实际验收环境为 Linux x86-64；Python、curl 与 OpenSSL 开发依赖是构建/测试工具，并非普通代理运行所需。
 
 ## Linux x86-64 候选包（无需编译器）
 
 仓库所有者获得的已测试二进制 tar.gz 可直接解包运行；源码树 QUICKSTART.md 也是随包 README.md。包外及包内 SHA256SUMS、BUILD-INFO.json 分别记录归档/二进制、源树、编译器和 Zig 身份。示例默认仅授权明确自有回环目标。本阶段没有创建 Release，也没有为 proxy 选定独立许可证；随包保留 Yavo 原许可及归属说明。
+
+## 当前能力与边界
+
+这是具有实际协议和资源验收的开发候选，并非 sing-box 的完整替代品。两种可执行文件分开构建与验证，不允许 TLS 失败后隐式切到普通明文入口。
+
+| 能力 | 普通 `yavo-proxy` | 独立 `yavo-proxy-tls` |
+| --- | --- | --- |
+| HTTP CONNECT / SOCKS5 CONNECT、HTTPS 透传 | 支持 | 支持，经真实验证的 TLS 上游 |
+| HTTP 普通代理 | 显式 GET/HEAD、单请求、有限流式响应 | 不支持 |
+| 入站 | 单入口或显式 v2 1..3 个具名、http/socks5/mixed，本机 IPv4/IPv6 | 单入口，仅 local |
+| 数值目标及路由 | IPv4/IPv6 精确白名单、direct 或一个受信本机 SOCKS5 上游 | 全部授权目标必须走一个 TLS 包裹的本机 SOCKS5 上游 |
+| 名称授权 | 静态完整 authority；受控本机 DNS-over-TCP A/AAAA 分别显式选择、全答复白名单 | 同一授权与 DNS 逻辑，无隐式回退 |
+| 入站认证 | 可选 HTTP Basic/SOCKS5 USER/PASS，本机明文 | 同 |
+| SOCKS5 UDP | v1 IPv4；v2 显式同族 direct 回环后端子集，可与前端地址族不同 | 明确拒绝 |
+| TLS | 不透明 HTTPS 透传，代理不做 TLS 终结 | OpenSSL 3 验证 CA/DNS SAN，外层 TLS1.2/1.3；不做 MITM 或客户端入站 TLS |
+| 资源控制 | 明确队列、worker、握手/session 期限；多入口合计最多4 worker/8等待 | 既有单入口有限 worker、缓冲、握手/session 期限 |
+| 其余协议、TUN、系统/透明代理、广域 UDP、通用 DNS、任意公网代理 | 尚未实现 | 尚未实现 |
+
+完整源树以前的本机实测为普通16项原生、227组完整 Release 回归（Debug/ASan 为独立针对性验证），TLS21组 Release 和21组 ASan/UBSan。**当前集成工作流要求精确提交普通 Debug/Release 各227、16项原生，独立TLS21+21，且必须实测同一归档解包的可执行文件后才允许上传。** 只有相应 Actions 的真实成功回执才是此精确版本的远端证明，不能拿旧版本回执代替。所有运行测试仅为 Linux x86-64 自建本机回环，未验真实非回环连接、跨平台实机或正式部署。不自动建 Release，不为独立代理项目选择许可证。
 
 ## 三分钟源码试用
 
@@ -528,9 +547,13 @@ python3 -B tests/dns6_loopback.py ./out/yavo-proxy
 及锁定 Zig 构建实际编译器、验证种子固定点，保留格式、check、16 项原生项目测试（原15项保留）
 及项目默认构建，并将最终 Release 实际构建一次。默认/Release 两产物分别跑
 上文全部18个回环脚本（原220组+新7组），强制核对测试清单、状态、curl 和实际 Release
-哈希。成功门后打包这一份实际测试过的 Release，绝不重新编译替代产物。
+哈希，并核对全部有序用例名称的冻结摘要。成功门后打包这一份实际测试过的 Release，绝不重新编译替代产物。
 `tools/package-smoke.py` 在同一 Linux runner 的新解包目录里使用空 HOME、
-明确 PATH 与子进程环境，实际验证 HTTP/SOCKS5/HTTPS、v2多地址、认证、配置拒绝、
-归档路径与完整性；不声称是另一台机器、容器或跨平台验证。只有全部通过才上传
-候选 tar.gz 及其 SHA256SUMS，独立于 always 保留的编译和测试回执。不建 tag、
-Release 或部署，不接触外部代理目标。P15 的精确候选仍需实际 GitHub CI 验收；此前 P14 CI #4 已通过。
+明确 PATH 与子进程环境，保留原18项观察及4项完整性反例，实际运行随包双入口样例的 HTTP/SOCKS5 两次请求，并实际运行新增的
+AAAA 9、v2 UDP 9、多入口7 共25组；不声称是另一台机器、容器或跨平台验证。
+独立 TLS 工作流先通过所有21组 Release 和21组 ASan/UBSan 并汇总、绑定二进制，
+再对同一解包后二进制跑完整21组。归档内的测试回执不再只记录旧17项。
+普通 main/PR 的现有触发保留；`proxy-p19-integration-staging` 的一次明确推送
+同步运行普通和独立 TLS 两个 gate，不触发其它主仓流程。只有实际门通过才上传
+各自候选 tar.gz 及 SHA256SUMS，独立于 always 保留的编译和测试回执。不建 tag、
+Release 或部署，不接触外部代理目标。

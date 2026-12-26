@@ -64,6 +64,26 @@ v2 示例 config-v2.json 授权两个不同的 IPv4 同端口服务。
 第二个服务需要操作者另行在 127.0.0.2:18080 启动自有后端；启动代理前先停止旧监听。
 Linux 回环实测通过。config-v1.json 和 config-v2.json 均没有默认密码。
 
+### 同一进程使用两个入站（推荐示例）
+
+包内另有独立 `config-inbounds.json`，只授权上文自建
+`127.0.0.1:18080`，新开两个本地监听（与旧单入口示例18081不同）。
+先确保 18084、18085 空闲，运行：
+
+```sh
+./yavo-proxy --config config-inbounds.json
+# listen.web=127.0.0.1:18084
+# listen.socks=127.0.0.1:18085
+```
+
+```sh
+curl -qfsS --noproxy '' --proxy http://127.0.0.1:18084 http://127.0.0.1:18080/probe.txt
+curl -qfsS --noproxy '' --socks5 127.0.0.1:18085 http://127.0.0.1:18080/probe.txt
+```
+
+两次都获得演示正文。这个示例不默认启用 UDP 或认证；要使用自己的授权端点、
+UDP 子集或 mixed，仅修改自己的私有配置。完整能力矩阵见随包 REFERENCE.md。
+
 ### 自建 IPv6 回环演示（可选）
 
 若系统支持 IPv6，在终端1将上面的自建后端改为 `--bind ::1`。

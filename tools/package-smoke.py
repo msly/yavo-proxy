@@ -14,12 +14,18 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
+from importlib import import_module
 import tarfile
 import tempfile
+import time
 import threading
 
+gate = import_module("verify-receipts")
+ROOT = Path(__file__).resolve().parents[1]
+
 FILES = {"yavo-proxy", "README.md", "REFERENCE.md", "LICENSE-YAVO.txt",
-         "LICENSE-NOTICE.txt", "config-v1.json", "config-v2.json", "toolchain.lock",
+         "LICENSE-NOTICE.txt", "config-v1.json", "config-v2.json", "config-inbounds.json", "toolchain.lock",
          "BUILD-INFO.json", "SHA256SUMS"}
 OPTIONAL = {"NOTICE-YAVO.txt"}
 BODY1 = b"package origin one\0\xff\n"
@@ -52,6 +58,11 @@ def read_archive(data, expected_hash):
             and info["binary_bytes"] == len(found["yavo-proxy"]) and info["binary_mode"] == "0755",
             "binary provenance mismatch")
     require(info["profile"] == "release" and info["platform"] == "linux-x86_64-glibc", "wrong package")
+    tests = info["tests"]
+    require(tests["status"] == "passed" and tests["native"] == len(gate.NATIVE)
+            and tests["profiles"] == {"release": sum(gate.COUNTS.values())}
+            and tests["case_inventory_sha256"] == gate.CASE_INVENTORY_SHA256,
+            "package does not contain the current complete release gate")
     return found, info
 
 def negative_checks(data, expected, found):
@@ -115,7 +126,11 @@ def origin(ip, port, body, context=None):
 
 @contextmanager
 def proxy(exe, path, config, env):
-    config = {**config, "listenPort": 0}
+    named = "inbounds" in config
+    if named:
+        config = {**config, "inbounds": [{**item, "listenPort": 0} for item in config["inbounds"]]}
+    else:
+        config = {**config, "listenPort": 0}
     path.write_text(json.dumps(config))
     path.chmod(0o600)
     with subprocess.Popen([str(exe), "--config", str(path)], env=env, cwd=exe.parent,
@@ -123,10 +138,34 @@ def proxy(exe, path, config, env):
         try:
             with selectors.DefaultSelector() as sel:
                 sel.register(p.stdout, selectors.EVENT_READ)
-                require(sel.select(8), "proxy did not announce port")
-            line = p.stdout.readline().decode()
-            require(re.fullmatch(r"listen=127\.0\.0\.1:[1-9][0-9]*\n", line), "unexpected proxy announcement")
-            yield int(line.split(":")[1])
+                if named:
+                    buf = b""
+                    count = len(config["inbounds"])
+                    end = time.monotonic() + 8
+                    while buf.count(b"\n") < count:
+                        left = end - time.monotonic()
+                        require(left > 0 and sel.select(left), "named readiness incomplete")
+                        part = os.read(p.stdout.fileno(), 1024)
+                        require(part, "named proxy stopped before readiness")
+                        buf += part
+                        require(len(buf) <= 1024, "unexpected named readiness")
+                    lines = buf.decode().splitlines()
+                    require(len(lines) == count, "unexpected named port count")
+                    ports = {}
+                    for entry, line in zip(config["inbounds"], lines):
+                        pattern = r"listen\." + re.escape(entry["name"]) + r"=127\.0\.0\.1:([1-9][0-9]*)"
+                        match = re.fullmatch(pattern, line)
+                        require(match is not None, "unexpected named readiness address")
+                        ports[entry["name"]] = int(match.group(1))
+                    require(len(set(ports.values())) == count, "named readiness duplicate endpoint")
+                else:
+                    require(sel.select(8), "proxy did not announce port")
+            if named:
+                yield ports
+            else:
+                line = p.stdout.readline().decode()
+                require(re.fullmatch(r"listen=127\.0\.0\.1:[1-9][0-9]*\n", line), "unexpected proxy announcement")
+                yield int(line.split(":")[1])
             require(p.poll() is None, "proxy unexpectedly exited")
         finally:
             p.terminate()
@@ -176,7 +215,7 @@ def certs(temp, env):
     ctx.load_cert_chain(temp / "origin.pem", temp / "origin.key")
     return ctx
 
-def smoke(found, info, temp):
+def smoke(found, info, temp, evidence=None):
     extract = temp / "extracted"
     extract.mkdir(mode=0o700)
     for name, data in found.items():
@@ -197,7 +236,8 @@ def smoke(found, info, temp):
         require(source is not None, tool + " required for smoke testing, not proxy runtime")
         (cleanbin / tool).symlink_to(Path(source).resolve())
     env = {"PATH": str(cleanbin), "HOME": str(home), "CURL_HOME": str(home),
-           "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TMPDIR": str(temp), "TZ": "UTC"}
+           "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TMPDIR": str(temp), "TZ": "UTC",
+           "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
     require(all(shutil.which(tool, path=env["PATH"]) is None for tool in ("yavo", "zig", "cc", "gcc")),
             "compiler found in child PATH")
     prev = Path.cwd()
@@ -207,6 +247,12 @@ def smoke(found, info, temp):
         v2 = json.loads((extract / "config-v2.json").read_text())
         require(v1["version"] == 1 and v2["version"] == 2 and "auth" not in v1 and "auth" not in v2,
                 "examples not safe defaults")
+        named = json.loads((extract / "config-inbounds.json").read_text())
+        require(named["version"] == 2 and named["targets"] == ["127.0.0.1:18080"]
+                and named["routes"] == {"127.0.0.1:18080": "direct"} and "auth" not in named
+                and [x["protocol"] for x in named["inbounds"]] == ["http", "socks5"]
+                and all(x.get("listenIp", "127.0.0.1") == "127.0.0.1" for x in named["inbounds"]),
+                "named example not safe default")
         cfg = temp / "fixture.json"
         result = {}
         # OWNED local peers only. The second address shares the same port.
@@ -250,6 +296,17 @@ def smoke(found, info, temp):
                     result["auth_socks_ok"] = curl(env, pp, url2, BODY2, mode="socks5", auth=auth)
                 result["origin_hits"] = {"first": len(a.hits), "second": len(b.hits)}
                 require(a.hits == ["/package"] * 5 and b.hits == ["/package"] * 2, "origin path counts changed")
+        # The shipped two-inlet sample is also run (replace only ports
+        # with owned ephemeral fixtures to avoid host conflicts).
+        with origin("127.0.0.1", 0, BODY1) as named_origin:
+            authority = f"127.0.0.1:{named_origin.server_port}"
+            named["targets"] = [authority]
+            named["routes"] = {authority: "direct"}
+            url = "http://" + authority + "/named-package"
+            with proxy(exe, cfg, named, env) as ports:
+                sample_checks = {"web": curl(env, ports["web"], url, BODY1),
+                                 "socks": curl(env, ports["socks"], url, BODY1, mode="socks5")}
+            require(named_origin.hits == ["/named-package"] * 2, "named sample origin path mismatch")
         ctx = certs(temp, env)
         with origin("127.0.0.1", 0, BODY1, ctx) as tls:
             v1["targetPorts"] = [tls.server_port]
@@ -270,12 +327,32 @@ def smoke(found, info, temp):
         p = subprocess.run([str(exe), "--config", str(cfg)], env=env, capture_output=True, timeout=8)
         require(p.returncode == 2 and b"listen=" not in p.stdout, "invalid config did not fail closed")
         result["invalid_config"] = {"exit": p.returncode}
+        # In addition to all original smoke observations and integrity
+        # controls, run the actual P17/P18/P19 product fixtures on the same
+        # verified extraction, with only the test tools on child PATH.
+        extracted_cases, additions = {}, {}
+        for suite in gate.EXTRACTED_SUITES:
+            proc = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / f"{suite}.py"), str(exe)],
+                                  cwd=extract, env=env, capture_output=True, timeout=120)
+            if evidence is not None:
+                (evidence / f"{suite}.stdout").write_bytes(proc.stdout)
+                (evidence / f"{suite}.stderr").write_bytes(proc.stderr)
+            require(proc.returncode == 0, f"extracted {suite} failed (exit {proc.returncode})")
+            actual = json.loads(proc.stdout)
+            require(actual["status"] == "passed" and actual["checks"] == len(actual["cases"]) == gate.COUNTS[suite],
+                    f"extracted {suite} gate failed")
+            extracted_cases[suite] = actual["cases"]
+            additions[suite] = actual["checks"]
+        extracted_count = gate.verify_extracted(extracted_cases)
         require(sha(exe.read_bytes()) == info["binary_sha256"], "extracted binary changed during test")
         return {"status": "passed", "binary_sha256": info["binary_sha256"], "mode": "0755",
                 "isolation": "fresh extraction; empty HOME; allowlisted child env/PATH; same Linux host, NOT container/chroot",
                 "child_path_tools": sorted(p.name for p in cleanbin.iterdir()),
                 "no_compiler_on_child_path": True, "source_files_in_archive": False,
-                "runtime_glibc": os.confstr("CS_GNU_LIBC_VERSION"), "checks": result}
+                "runtime_glibc": os.confstr("CS_GNU_LIBC_VERSION"), "checks": result,
+                "named_sample_checks": sample_checks,
+                "integration_smoke": {"profiles": additions, "checks": extracted_count,
+                    "case_inventory_sha256": gate.inventory_sha256(extracted_cases)}}
     finally:
         os.chdir(prev)
 
@@ -284,7 +361,11 @@ if __name__ == "__main__":
     p.add_argument("archive", type=Path)
     p.add_argument("checksum", type=Path)
     p.add_argument("--work-parent", required=True, type=Path)
+    p.add_argument("--evidence", type=Path, help="new directory for unmodified integration stdout/stderr")
     a = p.parse_args()
+    if a.evidence is not None:
+        a.evidence = a.evidence.resolve()
+        a.evidence.mkdir(mode=0o700, parents=False, exist_ok=False)
     a.archive, a.checksum, a.work_parent = a.archive.resolve(), a.checksum.resolve(), a.work_parent.resolve()
     expected_line = a.checksum.read_text().strip()
     m = re.fullmatch(r"([0-9a-f]{64})  " + re.escape(a.archive.name), expected_line)
@@ -293,6 +374,6 @@ if __name__ == "__main__":
     found, info = read_archive(data, m.group(1))
     negative = negative_checks(data, m.group(1), found)
     with tempfile.TemporaryDirectory(prefix="package-clean-", dir=a.work_parent) as work:
-        receipt = smoke(found, info, Path(work))
+        receipt = smoke(found, info, Path(work), a.evidence)
     print(json.dumps({**receipt, "archive_integrity_negative_checks": negative,
                       "archive_sha256": m.group(1)}, sort_keys=True, indent=2))

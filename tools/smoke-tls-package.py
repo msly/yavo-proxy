@@ -9,6 +9,9 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from importlib import import_module
+
+tls_gate=import_module("verify-tls-receipts")
 
 ROOT=Path(__file__).resolve().parents[1]
 MEMBERS={"yavo-proxy-tls","README.md","tls-upstream.json","LICENSE-NOTICE.txt","LICENSE-YAVO.txt",
@@ -46,10 +49,11 @@ def verified(archive,checksum):
     sbom=json.loads(results["SBOM.json"])
     binary=results["yavo-proxy-tls"];identity=sha(binary)
     require(build["binary_sha256"]==test["binary_sha256"]==sbom["binary_sha256"]==identity and
-            build["binary_bytes"]==test["binary_bytes"]==len(binary) and test["status"]=="passed" and
-            test["checks"]==len(set(test["cases"]))==17 and
+            build["binary_bytes"]==test["binary_bytes"]==len(binary) and
+            test["build_receipt_sha256"]==sha(results["BUILD-INFO.json"]) and
             build["input_dependency_lock_sha256"]==sha(results["TLS-LOCK.json"]) and
             build["dependency_lock"]==json.loads(results["TLS-LOCK.json"]),"binary or recorded dependency drift")
+    tls_gate.validate_gate(test, build)
     return results,build,test,sha(data)
 
 
@@ -67,15 +71,27 @@ def main(a):
         f.chmod(0o700 if name=="yavo-proxy-tls" else 0o644)
     binary=root/"yavo-proxy-tls"
     env=dict(PATH=str(tools),HOME=str(home),TMPDIR=str(tmp),PYTHONDONTWRITEBYTECODE="1",LANG="C.UTF-8")
-    proc=subprocess.run([sys.executable,"-B",ROOT/"tests/tls_upstream_loopback.py",binary],
-                        cwd=root,env=env,capture_output=True,timeout=180)
-    (a.work/"smoke.stdout").write_bytes(proc.stdout);(a.work/"smoke.stderr").write_bytes(proc.stderr)
-    require(proc.returncode==0,"independent extracted binary test failed")
-    rec=json.loads(proc.stdout)
-    require(rec["status"]=="passed" and rec["checks"]==17 and rec["cases"]==test["cases"] and
-            rec["binary_sha256"]==build["binary_sha256"]==sha(binary.read_bytes()),"extracted binary or test identity drift")
-    result={"status":"passed","archive_sha256":archive_hash,"binary_sha256":rec["binary_sha256"],
-            "checks":rec["checks"],"scope":"same Linux host, fresh extraction, empty HOME, only curl/openssl on PATH; not a container or another OS"}
+    require(all(shutil.which(name,path=env["PATH"]) is None for name in ("yavo","zig","cc","gcc")),
+            "compiler found on extracted child PATH")
+    actual_cases={}
+    for suite, (_, _, count) in tls_gate.SPECS.items():
+        name="smoke" if suite=="tls_upstream_loopback" else "smoke-"+suite
+        proc=subprocess.run([sys.executable,"-B",ROOT/"tests"/f"{suite}.py",binary],
+                            cwd=root,env=env,capture_output=True,timeout=180)
+        (a.work/(name+".stdout")).write_bytes(proc.stdout)
+        (a.work/(name+".stderr")).write_bytes(proc.stderr)
+        require(proc.returncode==0,"independent extracted TLS suite failed: "+suite)
+        rec=json.loads(proc.stdout)
+        require(rec["status"]=="passed" and rec["checks"]==count and rec["cases"]==test["suite_cases"][suite] and
+                rec["binary_sha256"]==build["binary_sha256"]==sha(binary.read_bytes()),
+                "extracted TLS binary or case identity drift: "+suite)
+        actual_cases[suite]=rec["cases"]
+    tls_gate.validate_cases(actual_cases)
+    result={"status":"passed","archive_sha256":archive_hash,"binary_sha256":build["binary_sha256"],
+            "checks":sum(len(v) for v in actual_cases.values()),
+            "suites":{k:len(v) for k,v in actual_cases.items()},
+            "case_inventory_sha256":tls_gate.case_hash(actual_cases),
+            "scope":"same Linux host, fresh extraction, empty HOME, only curl/openssl on PATH; not a container or another OS"}
     print(json.dumps(result,sort_keys=True))
 
 

@@ -11,6 +11,7 @@ import tarfile
 from importlib import import_module
 
 builder = import_module("build-tls")
+tls_gate = import_module("verify-tls-receipts")
 ROOT = builder.ROOT
 require, sha, git = builder.require, builder.sha, builder.git
 
@@ -27,9 +28,9 @@ def main(a):
     identity = sha(binpath)
     require(build["status"]=="built" and build["binary_sha256"]==identity and
             build["binary_bytes"]==binpath.stat().st_size and
-            receipt["status"]=="passed" and receipt["binary_sha256"]==identity and
-            receipt["binary_bytes"]==binpath.stat().st_size and receipt["checks"]==17 and
-            len(set(receipt["cases"]))==17, "tested binary identity or test gate mismatch")
+            receipt["build_receipt_sha256"]==sha(a.build/"build-receipt.json"),
+            "tested binary identity or build receipt mismatch")
+    tls_gate.validate_gate(receipt, build)
     require(build["application_commit"]==git(ROOT,"rev-parse","HEAD") and
             not build["application_tracked_dirty"] and not git(ROOT,"status","--porcelain") and
             build["dependency_lock"]==LOCK, "source or lock drift")
@@ -100,6 +101,7 @@ def main(a):
     out={"status":"packaged","archive":archive.name,"archive_sha256":sha(archive),
          "archive_bytes":archive.stat().st_size,"binary_sha256":identity,
          "binary_bytes":binpath.stat().st_size,"elf":components[-1],
+         "tested_profiles":receipt["profiles"],"case_inventory_sha256":receipt["case_inventory_sha256"],
          "scope":"same tested binary; independent extraction test still required"}
     (a.output/"package-receipt.json").write_bytes(dump(out))
     print(json.dumps(out,sort_keys=True))

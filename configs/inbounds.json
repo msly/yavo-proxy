@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "timeoutMs": 30000,
+  "targets": ["127.0.0.1:18080"],
+  "routes": {"127.0.0.1:18080": "direct"},
+  "inbounds": [
+    {"name": "web", "protocol": "http", "listenPort": 18084, "workers": 1, "waiting": 2, "httpForward": true},
+    {"name": "socks", "protocol": "socks5", "listenPort": 18085, "workers": 1, "waiting": 2}
+  ]
+}

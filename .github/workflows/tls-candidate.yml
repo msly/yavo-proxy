@@ -2,7 +2,7 @@ name: TLS upstream candidate (opt-in Linux)
 
 on:
   push:
-    branches: [tls-p16-net12-staging]
+    branches: [tls-p16-net12-staging, proxy-p19-integration-staging]
   workflow_dispatch:
 
 permissions:
@@ -142,11 +142,18 @@ jobs:
           assert rel['binary_sha256']==json.loads((p/'release.json').read_text())['binary_sha256']
           assert san['binary_sha256']==json.loads((p/'san.json').read_text())['binary_sha256']
           PYCODE
+      - name: Verify complete exact TLS product gate (21 Release and 21 sanitizer)
+        run: |
+          set -euo pipefail
+          python3 -B tools/verify-tls-receipts.py --evidence "$RUNNER_TEMP/tls-evidence" \
+            --build "$RUNNER_TEMP/tls-build/build-receipt.json" \
+            --sanitizer "$RUNNER_TEMP/tls-san/sanitize-receipt.json" \
+            | tee "$RUNNER_TEMP/tls-evidence/complete-gate.json"
       - name: Package the same actual tested TLS binary and verify fresh extraction
         run: |
           set -euo pipefail
           python3 -B tools/package-tls-local.py --build "$RUNNER_TEMP/tls-build" \
-            --receipt "$RUNNER_TEMP/tls-evidence/release.json" --compiler-source "$GITHUB_WORKSPACE/compiler-src" \
+            --receipt "$RUNNER_TEMP/tls-evidence/complete-gate.json" --compiler-source "$GITHUB_WORKSPACE/compiler-src" \
             --doc-dir /usr/share/doc --common-licenses /usr/share/common-licenses --output "$RUNNER_TEMP/tls-package" \
             | tee "$RUNNER_TEMP/tls-evidence/package.json"
           archives=("$RUNNER_TEMP/tls-package"/yavo-proxy-tls-linux-x86_64-*.tar.gz)
@@ -176,7 +183,7 @@ jobs:
             ${{ runner.temp }}/tls-san/*.stdout
             ${{ runner.temp }}/tls-san/*.stderr
             ${{ runner.temp }}/tls-san/sanitize-receipt.json
-            ${{ runner.temp }}/tls-extracted/smoke.stdout
-            ${{ runner.temp }}/tls-extracted/smoke.stderr
+            ${{ runner.temp }}/tls-extracted/smoke*.stdout
+            ${{ runner.temp }}/tls-extracted/smoke*.stderr
           if-no-files-found: warn
           retention-days: 14

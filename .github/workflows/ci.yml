@@ -2,7 +2,7 @@ name: Proxy Linux CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, proxy-p19-integration-staging]
   pull_request:
     branches: [main]
 
@@ -106,7 +106,7 @@ jobs:
           archives=("$PACKAGE"/yavo-proxy-*-linux-x86_64.tar.gz)
           test "${#archives[@]}" = 1
           python3 -B tools/package-smoke.py "${archives[0]}" "$PACKAGE/SHA256SUMS" \
-            --work-parent "$RUNNER_TEMP/proxy-package-smoke" \
+            --work-parent "$RUNNER_TEMP/proxy-package-smoke" --evidence "$RUNNER_TEMP/proxy-evidence/package-extracted" \
             | tee "$RUNNER_TEMP/proxy-evidence/package-smoke.json"
       - name: Upload tested candidate binary archive (not a release)
         if: success()
