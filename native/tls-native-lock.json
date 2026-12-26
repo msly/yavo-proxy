@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "scope": "Windows x64 and macOS arm64 native TLS candidate only; no system TLS or Linux package change",
+  "compiler_commit": "9a479b4ff8450a5888cafc3ab5ff71cfb10e9799",
+  "compiler_tree": "3caadb133bb3ef8685d575146dbfea48debad140",
+  "zig_version": "0.17.1",
+  "zig_lock_sha256": "a9bbe83e644b0e1cee19c8dba8b5157eaed3e9ddc71b96d8aab2b2d2bb15f53c",
+  "openssl_source_lock": "native/tls-portable-lock.json",
+  "openssl_version": "3.5.10",
+  "openssl_sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+  "openssl_primary_signing_fingerprint": "B146647E45A7B33947AB226B2A2C87D161692D40",
+  "targets": {
+    "windows-x86_64": {
+      "build_host": "Linux",
+      "execute_host": "Windows",
+      "target": "x86_64-windows-gnu",
+      "configure": "mingw64",
+      "fixed_c_flags": [
+        "-march=x86_64"
+      ],
+      "system_link_libraries": [
+        "-lws2_32",
+        "-lgdi32",
+        "-lcrypt32",
+        "-lbcrypt"
+      ]
+    },
+    "macos-arm64": {
+      "build_host": "Darwin",
+      "execute_host": "Darwin",
+      "target": "aarch64-macos",
+      "configure": "darwin64-arm64-cc",
+      "fixed_c_flags": [],
+      "system_link_libraries": [
+        "-pthread",
+        "-lm"
+      ]
+    }
+  },
+  "configure_options": [
+    "no-shared",
+    "no-pinshared",
+    "no-dso",
+    "no-module",
+    "no-engine",
+    "no-legacy",
+    "no-asm",
+    "no-zlib",
+    "no-zstd",
+    "no-brotli",
+    "no-comp",
+    "no-async",
+    "no-apps",
+    "no-tests",
+    "no-docs",
+    "no-autoload-config",
+    "-O2"
+  ],
+  "zig_executable_sha256": {
+    "Linux": "58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b",
+    "Windows": "8d6f248cdb0fc2ecd5e17c5282ef3f8a4b614beac12e6d27d12462cde59fe56b",
+    "Darwin": "bb6397b497438ce9e9d0d668fbfb42e777082f2b0af87ab06dec5ec928e19df5"
+  }
+}

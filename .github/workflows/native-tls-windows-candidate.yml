@@ -1,0 +1,141 @@
+name: Windows native TLS explicit candidate
+on:
+  push:
+    branches: [proxy-p33-windows-tls-staging]
+permissions:
+  contents: read
+env:
+  NET15_PIN: '9a479b4ff8450a5888cafc3ab5ff71cfb10e9799'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  locked-coff-dependencies:
+    name: Official signed OpenSSL Windows COFF libraries (cross only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    outputs:
+      artifact-id: ${{ steps.dependencies.outputs.artifact-id }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Checkout exact NET15 compiler sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: msly/yavo
+          ref: ${{ env.NET15_PIN }}
+          path: .ci-yavo
+          persist-credentials: false
+      - name: Verify fixed source and install only official locked Zig to job scratch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C .ci-yavo rev-parse HEAD)" = "$NET15_PIN"
+          export YAVO_HOME="$RUNNER_TEMP/p33-deps-yavo"
+          mkdir -m700 "$YAVO_HOME" "$RUNNER_TEMP/p33-source"
+          command -v python3 gpg perl make curl
+          python3 -B .ci-yavo/tools/seed/seed.py check
+          python3 -B .ci-yavo/tools/seed/seed.py install-zig
+          zig="$YAVO_HOME/toolchains/zig-x86_64-linux-0.17.1/zig"
+          printf '%s  %s\n' 58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b "$zig" |sha256sum -c -
+          D="$RUNNER_TEMP/p33-source"
+          source=https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+          curl -qfsSL --proto '=https' --proto-redir '=https' --max-filesize 60000000 "$source" -o "$D/source.tar.gz"
+          curl -qfsSL --proto '=https' --proto-redir '=https' --max-filesize 65536 "$source.asc" -o "$D/source.asc"
+          curl -qfsSL --proto '=https' --proto-redir '=https' --max-filesize 2097152 https://openssl-library.org/source/pubkeys.asc -o "$D/pubkeys.asc"
+          printf '%s  %s\n' 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 "$D/source.tar.gz" |sha256sum -c -
+          python3 -B tests/portable_gpg_status.py
+          python3 -B tools/build-native-tls-candidate.py --phase deps --platform windows-x86_64 \
+            --compiler-source .ci-yavo --zig "$zig" --source "$D/source.tar.gz" \
+            --signature "$D/source.asc" --keys "$D/pubkeys.asc" --work "$RUNNER_TEMP/p33-deps-build"
+      - name: Upload only verified static archives and headers
+        if: success()
+        id: dependencies
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: p33-signed-windows-coff-${{ github.sha }}
+          path: ${{ runner.temp }}/p33-deps-build/deps/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve raw source signature, compiler and build receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: p33-windows-coff-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/p33-deps-build/evidence/
+            ${{ runner.temp }}/p33-deps-build/*.stdout
+            ${{ runner.temp }}/p33-deps-build/*.stderr
+            ${{ runner.temp }}/p33-deps-build/deps/DEPENDENCIES.json
+          if-no-files-found: warn
+          retention-days: 14
+  actual-windows:
+    name: Actual Windows x64 ordinary/TLS native and clean package replay
+    needs: locked-coff-dependencies
+    runs-on: windows-2025
+    timeout-minutes: 105
+    steps:
+      - name: Preserve exact source bytes on ephemeral runner
+        run: git config --global core.autocrlf false
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Checkout exact NET15 compiler candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: msly/yavo
+          ref: ${{ env.NET15_PIN }}
+          path: .ci-yavo
+          persist-credentials: false
+      - name: Obtain the exact successful same-run COFF dependency artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.locked-coff-dependencies.outputs.artifact-id }}
+          path: ${{ runner.temp }}/p33-deps
+          merge-multiple: true
+      - name: Build actual native seed and product, execute genuine protocol gate and replay
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw "wrong candidate" }
+          if ((git -C .ci-yavo rev-parse HEAD) -ne $env:NET15_PIN) { throw "wrong compiler revision" }
+          $env:YAVO_HOME = Join-Path $env:RUNNER_TEMP 'p33-native-yavo'
+          $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $env:RUNNER_TEMP 'p33-seed-global'
+          $env:ZIG_LOCAL_CACHE_DIR = Join-Path $env:RUNNER_TEMP 'p33-seed-local'
+          $env:YAVO_CACHE_DIR = ''
+          foreach ($d in @($env:YAVO_HOME,$env:ZIG_GLOBAL_CACHE_DIR,$env:ZIG_LOCAL_CACHE_DIR)) { New-Item -ItemType Directory -Path $d | Out-Null }
+          $compiler = Join-Path $env:RUNNER_TEMP 'p33-compiler'
+          $seedWork = Join-Path $env:RUNNER_TEMP 'p33-seed-work'
+          New-Item -ItemType Directory -Path $seedWork | Out-Null
+          python -B .ci-yavo/tools/seed/seed.py check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B .ci-yavo/tools/seed/seed.py build --require-current --output $compiler --work $seedWork
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $zig = Join-Path $env:YAVO_HOME 'toolchains/zig-x86_64-windows-0.17.1/zig.exe'
+          if ((Get-FileHash -Algorithm SHA256 $zig).Hash.ToLower() -ne '8d6f248cdb0fc2ecd5e17c5282ef3f8a4b614beac12e6d27d12462cde59fe56b') { throw "wrong locked Zig" }
+          # Existing runner tool, only an independent test certificate generator.
+          $fixture = 'C:\Program Files\OpenSSL\bin\openssl.exe'
+          if (!(Test-Path -LiteralPath $fixture -PathType Leaf)) { throw "explicit fixture OpenSSL not present" }
+          python -B tools/build-native-tls-candidate.py --phase native --platform windows-x86_64 --compiler-source .ci-yavo --zig $zig --deps (Join-Path $env:RUNNER_TEMP 'p33-deps') --compiler (Join-Path $compiler 'yavo.exe') --fixture-openssl $fixture --work (Join-Path $env:RUNNER_TEMP 'p33-native-run')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload only the same actual tested native product archive
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: p33-windows-native-tls-${{ github.sha }}
+          path: ${{ runner.temp }}/p33-native-run/package/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve actual native receipts even on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: p33-windows-native-tls-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/p33-compiler/receipt.json
+            ${{ runner.temp }}/p33-native-run/evidence/
+            ${{ runner.temp }}/p33-native-run/binaries/tls-product.c
+          if-no-files-found: warn
+          retention-days: 14

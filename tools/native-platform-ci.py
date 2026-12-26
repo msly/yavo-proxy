@@ -70,7 +70,7 @@ class Runner:
 
 # Record the actual PE32+ machine and imported DLL identities. Do not guess
 # that a binary is portable from its extension. All offsets are bounded.
-def inspect_pe(path):
+def inspect_pe(path,*,tls_system_gdi=False):
     b=path.read_bytes();require(64<=len(b)<=32*1024*1024 and b[:2]==b'MZ','expected PE file')
     def u16(i):return struct.unpack_from('<H',b,i)[0]
     def u32(i):return struct.unpack_from('<I',b,i)[0]
@@ -95,6 +95,7 @@ def inspect_pe(path):
             name=b[pos:stop].decode('ascii').lower();require(re.fullmatch(r'[a-z0-9_.-]+\.dll',name),'unsafe import name');names.append(name)
         else:raise ValueError('unterminated PE import table')
     system={'kernel32.dll','kernelbase.dll','ntdll.dll','msvcrt.dll','ucrtbase.dll','ws2_32.dll','advapi32.dll','bcrypt.dll','crypt32.dll','user32.dll','shell32.dll','iphlpapi.dll','secur32.dll','ole32.dll','psapi.dll','synchronization.dll'}
+    if tls_system_gdi:system.add('gdi32.dll') # fixed official OpenSSL mingw-common profile only
     require(names and all(x in system or x.startswith(('api-ms-win-','ext-ms-win-')) for x in names),'unknown non-system DLL import: '+repr(names))
     return dict(format='PE32+',machine='AMD64',imports=sorted(set(names)),scope='actual native execution, static import descriptor scan, not every Windows version or dynamic dependency')
 
