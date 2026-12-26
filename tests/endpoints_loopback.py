@@ -3,6 +3,7 @@
 import argparse
 import concurrent.futures
 import contextlib
+import errno
 from collections import deque
 import http.server
 import json
@@ -66,6 +67,33 @@ def same_port():
         p=a.getsockname()[1]
         with listener(IP2,p) as b, listener(IP3,p) as c:
             yield p,a,b,c
+
+
+PROXY_PAIR_ATTEMPTS = 16
+
+
+@contextlib.contextmanager
+def reserve_proxy_pair():
+    """Prepare .1 and .2 at one port before starting the actual proxy once."""
+    for _ in range(PROXY_PAIR_ATTEMPTS):
+        with contextlib.ExitStack() as resources:
+            reservation=resources.enter_context(socket.socket(socket.AF_INET,socket.SOCK_STREAM))
+            try:
+                # The .1 socket is never a listener or connected. Selecting
+                # .2 alone does not establish that .1 is free.
+                reservation.bind((HOST,0))
+                port=reservation.getsockname()[1]
+                backend=resources.enter_context(listener(IP2,port))
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                continue
+            # Release only the unconnected reservation before the single
+            # normal proxy start; no SO_REUSE*, and no retry after yield.
+            reservation.close()
+            yield port,backend
+            return
+    raise OSError(errno.EADDRINUSE,"could not reserve the exact IPv4 endpoint pair")
 
 
 def begin(c,mode,ip,port):
@@ -332,8 +360,7 @@ def dns_groups(exe,mode):
 def collision_and_lowfd(exe):
     # Same port on different local IP is not listener self-loop. Only .2 is
     # the authorized target; .1 at this exact port is the proxy itself.
-    with listener(IP2) as b:
-        p=b.getsockname()[1]
+    with reserve_proxy_pair() as (p,b):
         with configured_proxy(exe,v2("http",[(IP2,p)],listen=p)) as (port,proc):
             assert port==p
             denied(port,"http",HOST,p,403)
