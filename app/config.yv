@@ -117,6 +117,12 @@ fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []int) -> Upstr
     return UpstreamSpec{name: name, port: port}
 }
 
+fn targetKeys(allowed: []int) -> Vec[String] {
+    var keys: Vec[String] = []
+    for target in allowed { keys.push(format("${target}")) }
+    return keys
+}
+
 fn routePlan(text: str, upstream: JsonSpan, mapping: JsonSpan, listen: int,
     allowed: []int) -> RoutePlan ! ConfigError {
     if mapping.start < 0 {
@@ -133,8 +139,7 @@ fn routePlan(text: str, upstream: JsonSpan, mapping: JsonSpan, listen: int,
     // Use the already-validated target list as the finite strict field set:
     // no independent JSON object parser, and decoded duplicate keys (including
     // escaped decimal digits) retain the library's exact error.
-    var keys: Vec[String] = []
-    for target in allowed { keys.push(format("${target}")) }
+    let keys = targetKeys(allowed)
     let slots = json.selectObjectStrict(text[mapping.start..mapping.end], keys, 1) catch e {
         return err(issue(e.code, mapping.start + e.offset))
     }
@@ -149,6 +154,43 @@ fn routePlan(text: str, upstream: JsonSpan, mapping: JsonSpan, listen: int,
     }
     if port != 0 && via.len() == 0 { return err(issue("unused-upstream", upstream.start)) }
     return RoutePlan{upstreamPort: port, upstreamTargets: via}
+}
+
+// Same finite key set and strict selector as routes: the key is the
+// already authorized actual target port, the value its optional virtual
+// host:port. One alias per numeric endpoint, at most targetLimit().
+fn hostAliases(text: str, span: JsonSpan, allowed: []int) -> Vec[HostAlias] ! ConfigError {
+    var out: Vec[HostAlias] = []
+    if span.start < 0 { return out }
+    let keys = targetKeys(allowed)
+    let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
+        return err(issue(e.code, span.start + e.offset))
+    }
+    // Report alias conflicts in original source order, independent of the
+    // operator's targetPorts ordering. The table contains at most 16 slots.
+    var after = -1
+    for count in 0..allowed.len() {
+        var index = -1
+        var next = span.end - span.start
+        for i in 0..allowed.len() {
+            if parts[i].start > after && parts[i].start < next {
+                index = i
+                next = parts[i].start
+            }
+        }
+        if index < 0 { break }
+        after = next
+        let pos = absoluteSpan(span, parts[index])
+        let value = try stringAt(text, pos)
+        let requested = route.hostnamePort(value)
+        if requested == 0 { return err(issue("host-alias-authority", pos.start)) }
+        let colon = value.find(":") ?? return err(issue("host-alias-authority", pos.start))
+        let host = value[0..colon]
+        if route.aliasPort(out, host, requested) != 0 { return err(issue("duplicate-host-alias", pos.start)) }
+        out.push(HostAlias{host: host.toString(), requestedPort: requested, targetPort: allowed[index]})
+    }
+    if out.len() == 0 { return err(issue("no-host-aliases", span.start)) }
+    return out
 }
 
 struct TcpSessionPolicy {
@@ -176,7 +218,7 @@ fn tcpSession(text: str, span: JsonSpan, handshakeMs: int) -> TcpSessionPolicy !
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString()]
     let slots = json.selectObjectStrict(text, keys, 2) catch e { return err(issue(e.code, e.offset)) }
     for i in 0..6 {
         if slots[i].start < 0 { return err(issue("missing-key", 0)) }
@@ -205,10 +247,11 @@ pub fn parse(text: str) -> Config ! ConfigError {
         }
         if udp && protocol != "socks5" { return err(issue("udp-protocol", span.start)) }
     }
-    let routing = try routePlan(text, slots[8], slots[9], listen, ports)
+    var routing = try routePlan(text, slots[8], slots[9], listen, ports)
     if udp && routing.upstreamPort != 0 { return err(issue("udp-upstream-unsupported", slots[7].start)) }
     let policy = try tcpSession(text, slots[10], ms)
     if udp && policy.idleMs != 0 { return err(issue("udp-tcp-session-unsupported", slots[10].start)) }
+    routing.hostAliases = try hostAliases(text, slots[11], ports)
     return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch, udpAssociate: udp,
         tcpIdleMs: policy.idleMs, tcpMaxSessionMs: policy.maxSessionMs, routing: routing}
 }

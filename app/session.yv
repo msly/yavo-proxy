@@ -35,7 +35,7 @@ fn connectTunnel(client: Stream, allowed: []int, routing: RoutePlan, head: sink 
         reject(client, 400)
         return
     }
-    let decision = protocol.checkHead(request, allowed)
+    let decision = protocol.checkHead(request, allowed, routing)
     if decision.code != 200 {
         reject(client, decision.code)
         return

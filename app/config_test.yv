@@ -28,17 +28,17 @@ fn main() {
     assert(route.authorityPort("127.0.0.1:65536") == 0)
     assert(route.authorityPort("127.0.0.2:6281") == 0)
     assert(route.authorityPort("localhost:6281") == 0)
-    let one = protocol.checkHead("CONNECT 127.0.0.1:6281 HTTP/1.1\r\nHost: 127.0.0.1:6281\r\n\r\n", parsed.targetPorts)
-    let two = protocol.checkHead("CONNECT 127.0.0.1:65535 HTTP/1.1\r\nHost: 127.0.0.1:65535\r\n\r\n", parsed.targetPorts)
-    let mismatch = protocol.checkHead("CONNECT 127.0.0.1:6281 HTTP/1.1\r\nHost: 127.0.0.1:65535\r\n\r\n", parsed.targetPorts)
+    let one = protocol.checkHead("CONNECT 127.0.0.1:6281 HTTP/1.1\r\nHost: 127.0.0.1:6281\r\n\r\n", parsed.targetPorts, parsed.routing)
+    let two = protocol.checkHead("CONNECT 127.0.0.1:65535 HTTP/1.1\r\nHost: 127.0.0.1:65535\r\n\r\n", parsed.targetPorts, parsed.routing)
+    let mismatch = protocol.checkHead("CONNECT 127.0.0.1:6281 HTTP/1.1\r\nHost: 127.0.0.1:65535\r\n\r\n", parsed.targetPorts, parsed.routing)
     assert(one.code == 200 && one.port == 6281)
     assert(two.code == 200 && two.port == 65535)
     assert(mismatch.code == 403 && mismatch.port == 0)
     let h: Vec[byte] = [5, 1, 0, 1]
     let addr: Vec[byte] = [127, 0, 0, 1, 255, 255]
     let deny: Vec[byte] = [127, 0, 0, 1, 24, 138]
-    let yesRoute = socks5.requestCode(h, addr, parsed.targetPorts)
-    let noRoute = socks5.requestCode(h, deny, parsed.targetPorts)
+    let yesRoute = socks5.requestCode(h, addr, parsed.targetPorts, parsed.routing)
+    let noRoute = socks5.requestCode(h, deny, parsed.targetPorts, parsed.routing)
     assert(yesRoute.code == 0 && yesRoute.port == 65535)
     assert(noRoute.code == 2 && noRoute.port == 0)
     assert(rejected(fixture("socks5", "0", "50", "127.0.0.2", "[1]"), "target-ip"))

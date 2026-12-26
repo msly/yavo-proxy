@@ -1,4 +1,5 @@
 use socks5
+use route
 
 fn badBound(ip: str, port: int) -> bool {
     let _ = socks5.boundReply(ip, port) catch _ { return true }
@@ -15,6 +16,7 @@ fn main() {
     assert(socks5.selectMethod(other) == 255)
     assert(socks5.selectMethod(mixed) == 0)
     let allowed: Vec[int] = [6281]
+    let routing = RoutePlan{}
     let noTargets: Vec[int] = []
     let h: Vec[byte] = [5, 1, 0, 1]
     let good: Vec[byte] = [127, 0, 0, 1, 24, 137]
@@ -22,30 +24,30 @@ fn main() {
     let wrongAddress: Vec[byte] = [127, 0, 0, 2, 24, 137]
     let zeroPort: Vec[byte] = [127, 0, 0, 1, 0, 0]
     let short: Vec[byte] = [127, 0, 0, 1, 24]
-    assert(socks5.requestCode(h, good, allowed).code == 0)
-    assert(socks5.requestCode(h, wrongPort, allowed).code == 2)
-    assert(socks5.requestCode(h, wrongAddress, allowed).code == 2)
-    assert(socks5.requestCode(h, zeroPort, noTargets).code == 2)
-    assert(socks5.requestCode(h, short, allowed).code == 1)
+    assert(socks5.requestCode(h, good, allowed, routing).code == 0)
+    assert(socks5.requestCode(h, wrongPort, allowed, routing).code == 2)
+    assert(socks5.requestCode(h, wrongAddress, allowed, routing).code == 2)
+    assert(socks5.requestCode(h, zeroPort, noTargets, routing).code == 2)
+    assert(socks5.requestCode(h, short, allowed, routing).code == 1)
     let bind: Vec[byte] = [5, 2, 0, 1]
     let udp: Vec[byte] = [5, 3, 0, 1]
     let version: Vec[byte] = [4, 1, 0, 1]
     let reserved: Vec[byte] = [5, 1, 1, 1]
     let unknown: Vec[byte] = [5, 1, 0, 2]
-    assert(socks5.requestCode(bind, good, allowed).code == 7)
-    assert(socks5.requestCode(udp, good, allowed).code == 7)
-    assert(socks5.requestCode(version, good, allowed).code == 1)
-    assert(socks5.requestCode(reserved, good, allowed).code == 1)
-    assert(socks5.requestCode(unknown, empty, allowed).code == 8)
+    assert(socks5.requestCode(bind, good, allowed, routing).code == 7)
+    assert(socks5.requestCode(udp, good, allowed, routing).code == 7)
+    assert(socks5.requestCode(version, good, allowed, routing).code == 1)
+    assert(socks5.requestCode(reserved, good, allowed, routing).code == 1)
+    assert(socks5.requestCode(unknown, empty, allowed, routing).code == 8)
     let name: Vec[byte] = [5, 1, 0, 3]
     let hostname: Vec[byte] = [1, 97, 24, 137]
     let emptyDomain: Vec[byte] = [0, 24, 137]
     let ipv6: Vec[byte] = [5, 1, 0, 4]
     let address6: Vec[byte] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 24, 137]
-    assert(socks5.requestCode(name, hostname, allowed).code == 8)
-    assert(socks5.requestCode(name, emptyDomain, allowed).code == 1)
-    assert(socks5.requestCode(ipv6, address6, allowed).code == 8)
-    assert(socks5.requestCode(ipv6, good, allowed).code == 1)
+    assert(socks5.requestCode(name, hostname, allowed, routing).code == 8)
+    assert(socks5.requestCode(name, emptyDomain, allowed, routing).code == 1)
+    assert(socks5.requestCode(ipv6, address6, allowed, routing).code == 8)
+    assert(socks5.requestCode(ipv6, good, allowed, routing).code == 1)
     let bindReply = socks5.boundReply("127.0.0.1", 6281) catch _ {
         assert(false)
         return

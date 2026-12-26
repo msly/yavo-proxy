@@ -20,8 +20,8 @@ pub fn decimal(text: str) -> int {
     return n
 }
 
-// Preserve HTTP's original exact literal authority, rejecting all aliases
-// (including leading zeroes, DNS names and other addresses in 127/8).
+// Preserve HTTP's original exact literal authority. Other addresses in
+// 127/8, alternate numeric spellings and noncanonical ports are not aliases.
 pub fn authorityPort(authority: str) -> int {
     let prefix = "127.0.0.1:"
     if !authority.startsWith(prefix) { return 0 }
@@ -30,12 +30,101 @@ pub fn authorityPort(authority: str) -> int {
     return n
 }
 
+// ASCII case folding only. Do not apply Unicode, percent-decoding, search
+// suffixes, IDNA, trailing-dot normalization or any resolver semantics.
+fn asciiLetter(c: byte) -> bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+fn digit(c: byte) -> bool { return c >= '0' && c <= '9' }
+
+fn fold(c: byte) -> int {
+    if c >= 'A' && c <= 'Z' { return int(c) + 32 }
+    return int(c)
+}
+
+pub fn sameAscii(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if fold(a[i]) != fold(b[i]) { return false } }
+    return true
+}
+
+fn validLabel(label: str) -> bool {
+    if label.len() < 1 || label.len() > 63 { return false }
+    if label[0] == '-' || label[label.len() - 1] == '-' { return false }
+    if label.len() >= 4 && sameAscii(label[0..4], "xn--") { return false }
+    for i in 0..label.len() {
+        let c = label[i]
+        if !asciiLetter(c) && !digit(c) && c != '-' { return false }
+    }
+    return true
+}
+
+// Deliberately restricted local alias grammar, not a general DNS resolver.
+// Require multiple full ASCII labels and a letter-leading final label:
+// single labels, IPv4/alternate numeric forms and ambiguous names fail.
+pub fn validHostname(host: str) -> bool {
+    if host.len() < 3 || host.len() > 253 { return false }
+    var start = 0
+    var dots = 0
+    for i in 0..host.len() {
+        if host[i] == '.' {
+            if !validLabel(host[start..i]) { return false }
+            start = i + 1
+            dots += 1
+        }
+    }
+    if dots == 0 || !validLabel(host[start..host.len()]) { return false }
+    return asciiLetter(host[start])
+}
+
+// A nonzero result proves a complete, canonical host:port authority.
+pub fn hostnamePort(authority: str) -> int {
+    let colon = authority.find(":") ?? return 0
+    if !validHostname(authority[0..colon]) { return 0 }
+    let port = decimal(authority[colon + 1..authority.len()])
+    if port < 1 || port > 65535 { return 0 }
+    return port
+}
+
+pub struct HostAlias {
+    host: String
+    requestedPort: int
+    targetPort: int
+}
+
+pub fn aliasPort(aliases: []HostAlias, host: str, requested: int) -> int {
+    for i in 0..aliases.len() {
+        if aliases[i].requestedPort == requested && sameAscii(aliases[i].host, host) {
+            return aliases[i].targetPort
+        }
+    }
+    return 0
+}
+
 // Only the configuration parser admits this plan: every listed target is
 // authorized by targetPorts and explicitly selects the single named SOCKS5
 // upstream instead of direct. Zero/empty preserves the original direct path.
 pub struct RoutePlan {
     upstreamPort: int = 0
     upstreamTargets: Vec[int] = []
+    hostAliases: Vec[HostAlias] = []
+}
+
+// The alias selects the existing authorized numeric endpoint; the routing
+// and dial path only see that actual port. Never fall back by port alone.
+pub fn namedTarget(allowed: []int, plan: RoutePlan, host: str, requested: int) -> int {
+    return selectPort(allowed, aliasPort(plan.hostAliases, host, requested))
+}
+
+pub fn authorityTarget(allowed: []int, plan: RoutePlan, authority: str) -> int {
+    let numeric = authorityPort(authority)
+    if numeric != 0 { return selectPort(allowed, numeric) }
+    if plan.hostAliases.len() == 0 { return 0 }
+    let requested = hostnamePort(authority)
+    if requested == 0 { return 0 }
+    let colon = authority.find(":") ?? return 0
+    return namedTarget(allowed, plan, authority[0..colon], requested)
 }
 
 pub fn viaUpstream(plan: RoutePlan, target: int) -> bool {

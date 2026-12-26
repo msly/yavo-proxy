@@ -30,7 +30,7 @@ pub struct Decision {
 fn reject(code: int) -> Decision { return Decision{code: code} }
 
 // 200 means authorized to attempt the selected configured upstream.
-pub fn checkHead(head: str, allowed: []int) -> Decision {
+pub fn checkHead(head: str, allowed: []int, routing: RoutePlan) -> Decision {
     if head.len() > headLimit() { return reject(431) }
     let first = head.find("\r\n") ?? return reject(400)
     let line = head[0..first]
@@ -52,7 +52,7 @@ pub fn checkHead(head: str, allowed: []int) -> Decision {
         let end = block.find("\r\n") ?? return reject(400)
         if end == 0 {
             if at + 2 != head.len() || !sawHost { return reject(400) }
-            let port = route.selectPort(allowed, route.authorityPort(target))
+            let port = route.authorityTarget(allowed, routing, target)
             if !hostMatches || port == 0 { return reject(403) }
             return Decision{code: 200, port: port}
         }
@@ -69,7 +69,7 @@ pub fn checkHead(head: str, allowed: []int) -> Decision {
         if headerIs(name, "host") {
             if sawHost { return reject(400) }
             sawHost = true
-            hostMatches = value.trim() == target
+            hostMatches = route.sameAscii(value.trim(), target)
         }
         // This CONNECT interface has no framed request body.
         if headerIs(name, "content-length") || headerIs(name, "transfer-encoding") { return reject(400) }

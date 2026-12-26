@@ -21,7 +21,7 @@ pub struct Decision {
 fn rejection(code: byte) -> Decision { return Decision{code: code} }
 
 // Code 0 authorizes dialing one configured endpoint, not arbitrary bytes.
-pub fn requestCode(head: []byte, address: []byte, allowed: []int) -> Decision {
+pub fn requestCode(head: []byte, address: []byte, allowed: []int, routing: RoutePlan) -> Decision {
     if head.len() != 4 || head[0] != 5 || head[2] != 0 { return rejection(1) }
     let atyp = head[3]
     if atyp == 1 {
@@ -32,6 +32,22 @@ pub fn requestCode(head: []byte, address: []byte, allowed: []int) -> Decision {
         if address.len() < 1 || address[0] == 0 || address.len() != int(address[0]) + 3 { return rejection(1) }
     } else { return rejection(8) }
     if head[1] != 1 { return rejection(7) }
+    if atyp == 3 {
+        // Without the explicit table keep the legacy unsupported-type reply.
+        // With it, only a complete ASCII hostname plus exact requested port
+        // can select an already-authorized numeric target.
+        let length = int(address[0])
+        if routing.hostAliases.len() == 0 || length > 253 { return rejection(8) }
+        var bytes: Vec[byte] = []
+        bytes.reserve(length)
+        for i in 1..length + 1 { bytes.push(address[i]) }
+        let host = String.fromUtf8(bytes) catch _ { return rejection(8) }
+        if !route.validHostname(host) { return rejection(8) }
+        let requested = int(address[length + 1]) * 256 + int(address[length + 2])
+        let target = route.namedTarget(allowed, routing, host, requested)
+        if target == 0 { return rejection(2) }
+        return Decision{code: 0, port: target}
+    }
     if atyp != 1 { return rejection(8) }
     let requested = int(address[4]) * 256 + int(address[5])
     let port = route.selectPort(allowed, requested)
@@ -138,7 +154,7 @@ pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budg
         let _ = udp_assoc.run(client, association, allowed, end)
         return
     }
-    let decision = requestCode(head, address, allowed)
+    let decision = requestCode(head, address, allowed, routing)
     if decision.code != 0 {
         fail(client, decision.code)
         return

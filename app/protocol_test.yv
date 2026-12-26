@@ -1,20 +1,22 @@
 use protocol
+use route
 
 fn main() {
     let a: Vec[int] = [6281]
+    let routing = RoutePlan{}
     let line = "CONNECT 127.0.0.1:6281 HTTP/1.1\r\n"
     let host = "Host: 127.0.0.1:6281\r\n"
-    assert(protocol.checkHead(format("${line}${host}\r\n"), a).code == 200)
-    assert(protocol.checkHead(format("${line}hOsT:\t127.0.0.1:6281 \r\nUser-Agent: test\r\n\r\n"), a).code == 200)
-    assert(protocol.checkHead(format("${line}\r\n"), a).code == 400)
-    assert(protocol.checkHead(format("${line}${host}${host}\r\n"), a).code == 400)
-    assert(protocol.checkHead(format("${line}${host} Content: x\r\n\r\n"), a).code == 400)
-    assert(protocol.checkHead(format("${line}${host}X: x\nY: y\r\n\r\n"), a).code == 400)
-    assert(protocol.checkHead(format("${line}${host}Content-Length: 0\r\n\r\n"), a).code == 400)
-    assert(protocol.checkHead(format("${line}${host}Transfer-Encoding: chunked\r\n\r\n"), a).code == 400)
-    assert(protocol.checkHead(format("${line}Host: other\r\n\r\n"), a).code == 403)
-    assert(protocol.checkHead(format("CONNECT example.invalid:6281 HTTP/1.1\r\n${host}\r\n"), a).code == 403)
-    assert(protocol.checkHead(format("GET / HTTP/1.1\r\n${host}\r\n"), a).code == 405)
-    assert(protocol.checkHead(format("${line}${host}\r\ntrailer"), a).code == 400)
+    assert(protocol.checkHead(format("${line}${host}\r\n"), a, routing).code == 200)
+    assert(protocol.checkHead(format("${line}hOsT:\t127.0.0.1:6281 \r\nUser-Agent: test\r\n\r\n"), a, routing).code == 200)
+    assert(protocol.checkHead(format("${line}\r\n"), a, routing).code == 400)
+    assert(protocol.checkHead(format("${line}${host}${host}\r\n"), a, routing).code == 400)
+    assert(protocol.checkHead(format("${line}${host} Content: x\r\n\r\n"), a, routing).code == 400)
+    assert(protocol.checkHead(format("${line}${host}X: x\nY: y\r\n\r\n"), a, routing).code == 400)
+    assert(protocol.checkHead(format("${line}${host}Content-Length: 0\r\n\r\n"), a, routing).code == 400)
+    assert(protocol.checkHead(format("${line}${host}Transfer-Encoding: chunked\r\n\r\n"), a, routing).code == 400)
+    assert(protocol.checkHead(format("${line}Host: other\r\n\r\n"), a, routing).code == 403)
+    assert(protocol.checkHead(format("CONNECT example.invalid:6281 HTTP/1.1\r\n${host}\r\n"), a, routing).code == 403)
+    assert(protocol.checkHead(format("GET / HTTP/1.1\r\n${host}\r\n"), a, routing).code == 405)
+    assert(protocol.checkHead(format("${line}${host}\r\ntrailer"), a, routing).code == 400)
     println("protocol: 12 request checks passed")
 }
