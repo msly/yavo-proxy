@@ -102,7 +102,7 @@ curl -qfsS --noproxy '' --socks5 127.0.0.1:18081 http://127.0.0.1:18080/probe.tx
 ```
 
 - 只允许这两个必填字段；拒绝未知、重复、解码后重名、缺项、非字符串。每个值为有效 UTF-8 字符串，**1..255 字节**（不是 Unicode 字符数）；拒绝 ASCII/C1 控制字符、DEL、空值，用户名不得包含冒号，密码可以包含冒号。字节精确匹配，不做大小写折叠、Unicode 规范化或隐式编码转换；为与客户端 NFC 转换兼容，建议配置 NFC 形式。无该对象仍是原不认证行为；旧 CLI 不提供传密码的参数，也不隐式读取环境或用户目录中的密码。
-- SOCKS5 入站采用 [RFC 1929](https://www.rfc-editor.org/rfc/rfc1929.html) 的 USER/PASS（方法 `0x02`），设置后只选择该方法，即使客户端同时提供 NO AUTH 也不能降级；不支持/未提供返回 `05 ff` 后关闭。读取版本1、1字节用户名长度及内容、1字节密码长度及内容；使用原有限握手时钟（短读不续期）。正确返回 `01 00` 后才读取/验证下一请求，错误返回 `01 01` 后关闭，无法在期限内完成则关闭，绝不请求解析器或拨目标。允许合法报文跨任意 TCP 读边界及与后续请求合并；不会提前透传凭据。v1 UDP ASSOCIATION 若启用，则同样先认证 TCP 控制会话，并继续按当前声明的本机 UDP 源端点限制。UDP 每个报文本身**没有密码或密码学认证**。
+- SOCKS5 入站采用 [RFC 1929](https://www.rfc-editor.org/rfc/rfc1929.html) 的 USER/PASS（方法 `0x02`），设置后只选择该方法，即使客户端同时提供 NO AUTH 也不能降级；不支持/未提供返回 `05 ff` 后关闭。读取版本1、1字节用户名长度及内容、1字节密码长度及内容；使用原有限握手时钟（短读不续期）。正确返回 `01 00` 后才读取/验证下一请求，错误返回 `01 01` 后关闭，无法在期限内完成则关闭，绝不请求解析器或拨目标。允许合法报文跨任意 TCP 读边界及与后续请求合并；不会提前透传凭据。UDP ASSOCIATION 若启用，则同样先认证 TCP 控制会话，并继续按当前声明的本机 UDP 源端点限制。UDP 每个报文本身**没有密码或密码学认证**。
 - HTTP CONNECT 和普通 GET/HEAD 共享同一个头部解析与认证检查。依据 [RFC 7617](https://www.rfc-editor.org/rfc/rfc7617.html) 与 [RFC 9110 §15.5.8](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.8)，要求唯一 `Proxy-Authorization: Basic ...`，按标准 Base64 严格解码（不接受缺失所需填充、非标准字母表、非零尾部位、非法尾部数据、空值或内嵌空白；最多684个编码字符）。首冒号分隔用户名与密码。缺失、错误、语法可解析但不合法的认证字段或重复认证字段返回 `407 Proxy Authentication Required`，带 `Proxy-Authenticate: Basic realm="yavo-proxy", charset="UTF-8"`，关闭连接。非法 HTTP 头、超长头、方法或请求体仍遵守原语法/期限拒绝条件（如400/405/431）；这些错误可能先于认证判定，均不拨号。正确认证后**仍必须通过原目标/Host/route 及 DNS 响应授权**，不能扩展目标。
 - 凭据只用于入站认证，普通 HTTP 的代理凭据字段始终剥离（未设认证时也剥离，保持旧合同）；origin 自己的 `Authorization` 是不同字段，按原转发规则保留。CONNECT 完成后只透传应用流，不把入站认证头传给对端，也不解析隧道内部应用协议。具名 SOCKS5 上游仍只 NO AUTH，**不会复用或发送入站用户名和密码**。运行时不记录请求头或用户名/密码/认证token；错误采用通用状态/配置字节位置而不是凭据内容。
 - **安全边界：** 这是共享本机用户名/密码门，不是 TLS 或操作系统身份、密码哈希存储、权限管理、恒定时间、防暴力破解或安全擦除。Base64不是加密，SOCKS USER/PASS是明文；即使隧道中的 HTTPS 受到保护，入站客户端到本机代理的握手凭据仍可能被能监听该通道或读取进程内存的主体看到。仅回环监听，不能对外开放。操作者须用私有目录、`umask 077` / `chmod 600` 等保护自己的配置（本程序未校验 POSIX 文件权限），不把真实密码写入命令行、仓库、CI、截图、日志或附件；客户端使用自己的安全设置入口保存认证凭据。无全局凭据表、无外部认证服务或自动改配置。不要以此代替系统隔离。
@@ -133,7 +133,7 @@ curl -qfsS --noproxy '' --socks5 127.0.0.1:18081 http://127.0.0.1:18080/probe.tx
 
 - v2 用 `targets` 替换 v1 的 `targetIp` 和 `targetPorts`（不能混用）；`routes` 必填，且精确覆盖每个端点。保留 `version`、`protocol`、`listenPort`、`timeoutMs` 及其余 TCP 可选配置的严格 JSON 约定。每个配置最多16个唯一规范数值端点；未开启 IPv6 时仅 IPv4:port。端口相同不等于同一端点。JSON转义解码后比较完整身份，拒绝重复、未知路线、缺失路线、别名冲突及 v1/v2 混写。CLI/v1 默认及旧字段保持原仅回环策略（未授权其它地址拒绝）。
 - 数字地址必须规范四段十进制，各段0..255、无前导零和替代表示；拒绝0/8、224..255首段（多播/保留）、末段255（保守拒绝广播拼写）、任意范围/子网/通配；未开启下节策略时拒绝 IPv6。具体子网广播/本机路由由 OS 网络配置决定，不宣称识别每个网络的定向广播；TCP不启广播。非回环地址也只允许操作者明确逐项列入，无自动网络发现、无默认放行。IPv4 默认监听、受信上游和 DNS 解析器仍固定为 `127.0.0.1`；冲突检查基于完整 IP:port，包括系统分配监听端口，不能连接自己的监听端点。与另一个 IP 使用相同端口合法。受信上游的实际网络行为不受本程序控制。
-- `routes`、`hostAliases`、`dnsHosts` 的键改为完整规范数字 authority，静态名称仍唯一映射一个数字端点。HTTP CONNECT、普通 GET/HEAD、SOCKS5 CONNECT 共用一个归一后的 TCP 目标表与选择/拨号路径；无按 port 单独回退，无选择同端口另一目标。v2 不支持 UDP ASSOCIATE：`udpAssociate:true` 在启动前拒绝；旧 v1 的独立回环 UDP 合同不变。
+- `routes`、`hostAliases`、`dnsHosts` 的键改为完整规范数字 authority，静态名称仍唯一映射一个数字端点。HTTP CONNECT、普通 GET/HEAD、SOCKS5 CONNECT 共用一个归一后的 TCP 目标表与选择/拨号路径；无按 port 单独回退，无选择同端口另一目标。v2 UDP ASSOCIATE 需额外显式提供同地址族、direct 回环的 `udpTargets` 数值端点子集；仅 `udpAssociate:true` 仍在启动前拒绝。旧 v1 的独立回环 UDP 合同不变。详见下方 UDP 说明。
 - v2 的 A-only 可选 DNS 配置沿用 `dnsResolver`（本机 TCP DNS 服务）和 `dnsHosts`；显式 AAAA 配置独立见下节。同一个完整虚拟 hostname:port 可以在 v2 明确关联多个不同 IP、但相同**实际目标端口**的记录。例如：
 
 ```json
@@ -186,10 +186,10 @@ curl -qfsS --noproxy '' --socks5 127.0.0.1:18081 http://127.0.0.1:18080/probe.tx
   BND 后确认。上游报告不代表能认证其远端行为，失败或异常 BND 不回退直连。
 - 静态 `hostAliases` 可选择 IPv6 端点；旧 `dnsHosts` 仍仅 A/IN，若引用
   IPv6 在启动前按原合同拒绝。需要显式 AAAA 时使用下文独立的 `dnsHosts6`。
-  v2 UDP 仍拒绝，v1 UDP、认证、握手/会话、半关闭、HTTP 请求边界不变。
+  P15 当时仍拒绝 v2 UDP；P18 仅增加下述明确 opt-in，不修改旧拒绝用例。v1 UDP、认证、握手/会话、半关闭、HTTP 请求边界不变。
 - `tests/ipv6_loopback.py` 自建 `::1` / `127.0.0.1` 服务，验证双栈同端口身份、
   ATYP04/BND、IPv6-only 入站、认证、拒绝、上游无回退、低 FD、超时，以及实际
-  curl 普通 HTTP、HTTPS 正确/错误 CA。未连接真正非回环 IPv6，未支持 IPv6 UDP，未验证其他平台。
+  curl 普通 HTTP、HTTPS 正确/错误 CA。P15 当时未连接真正非回环 IPv6、未支持 IPv6 UDP，也未验证其他平台；P18 的 UDP 实测仅限回环。
 
 ### 显式受控 AAAA 名称（仅 v2 + IPv6）
 
@@ -402,7 +402,7 @@ SOCKS5 回应：协商阶段无支持的方法时 `05 ff` 后关闭；错误版�
 ./out/yavo-proxy --upstream-port 18082 --protocol socks5 --udp-associate
 ```
 
-或在 SOCKS5 的 v1 JSON 配置中添加 `"udpAssociate": true`。使用原 `targetPorts` 明确授权本机 UDP 后端端口；不会因 UDP 请求而增加目标、扩展监听地址或解析域名。参照 [RFC 1928 §6–7](https://www.rfc-editor.org/rfc/rfc1928.html#section-6) 的关联控制和报文格式，本子集使用以下更严格的本地政策：
+或在 SOCKS5 的 v1 JSON 配置中添加 `"udpAssociate": true`。使用原 `targetPorts` 明确授权本机 UDP 后端端口；不会因 UDP 请求而增加目标、扩展监听地址或解析域名。参照 [RFC 1928 §6–7](https://www.rfc-editor.org/rfc/rfc1928.html#section-6) 的关联控制和报文格式，v1 子集使用以下更严格的本地政策：
 
 - 客户端先把 UDP socket 绑定到 `127.0.0.1` 的非零源端口，再在 SOCKS5 UDP ASSOCIATE 请求中声明该端点。代理核对 TCP 对端同为 `127.0.0.1`，拒绝全零未知端点、其他 IP、零端口及与授权目标端口冲突的声明（REP 02）。**不以首包抢占方式学习端口**；使用 RFC 全零提示的客户端需改为显式绑定。本政策不是身份认证。
 - 成功 TCP 回复的 BND 是对应关联的真实 UDP 前端端口。每个关联拥有两只独立回环 UDP socket（客户端侧、后端侧），客户端数据必须来自已声明的精确 IP/端口，后端回复只接受实际成功发送过的授权目标 IP/端口。目标和源端口列表不能由客户端扩展。同一端口不能充当自己的转发目标；无请求的上游回包直接丢弃，不做请求内容级关联或可靠交付保证。
@@ -410,7 +410,37 @@ SOCKS5 回应：协商阶段无支持的方法时 `05 ff` 后关闭；错误版�
 - 一个关联占原有一个 worker，不创建额外转发线程。每轮顺序以最多 5ms 的有限读取等待轮询控制 TCP 和两个 UDP socket，并在实际转发前再检查 TCP。会话共用原绝对 `timeoutMs`，持续 UDP 也不会续期。控制 EOF、额外 TCP 字节或错误以及期限耗尽终止关联、Drop 两只 socket；已经观察到关闭后不再转发。这不是原子的跨 socket 取消或硬实时保证，观察关闭前仍可能有正在发送的报文。
 - Linux 24-FD 实测空闲 4 FD/3 线程，一个 UDP 关联 7/3、两个 10/3，结束回到 4/3；TCP CONNECT 和 UDP 可共享同一个启用的监听器。9-FD 现场测试中第二关联的部分构造失败返回 REP 01，第一个仍有效，资源回收后同进程重试成功。没有宣称所有平台的 FD 数或吞吐表现。
 
-`tests/udp_loopback.py` 是可直接运行的自建标准字段 IPv4 UDP 客户端和实际回环后端，不需要外部服务器。当前支持有限的 NO AUTH 或显式 USER/PASS 的 TCP 控制 + IPv4 UDP 子集，未覆盖完整 RFC 1928。
+#### v2 显式 UDP 目标子集
+
+例如，将以下内容保存为私有 `udp-v2.json`，对应自建回环 UDP 后端 `[::1]:18082`。TCP 仍可选原完整目标表；UDP 只有下面明确授权的直接目标。
+
+```json
+{
+  "version": 2,
+  "protocol": "socks5",
+  "listenPort": 18081,
+  "timeoutMs": 30000,
+  "ipv6": true,
+  "targets": ["127.0.0.1:18082", "[::1]:18082"],
+  "routes": {
+    "127.0.0.1:18082": "direct",
+    "[::1]:18082": "direct"
+  },
+  "udpAssociate": true,
+  "udpTargets": ["[::1]:18082"]
+}
+```
+
+```sh
+./out/yavo-proxy --config udp-v2.json
+```
+
+- `udpTargets` 必须是 v2 SOCKS5 启用 `udpAssociate:true` 后的非空规范数值端点数组（最多16个）。每项必须已包含于 `targets` 且其 `routes` 为 `direct`，不得重复。只有 IPv4 的 127/8 回环地址（沿原有效数值地址规则）或启用 IPv6 后的 `::1`，不能是非回环地址、通配、多播、映射地址、名称或上游 route。其它 TCP 目标可以独立走上游，但永远不会被 UDP 选取；UDP 不会请求 DNS 或以 TCP/明文回退绕过路由。旧 v2 不配置该子集时仍拒绝 UDP。
+- 单个后端 socket 只使用 `udpTargets` 指定的一种地址族；混合 IPv4/IPv6 的 UDP 目标子集启动前拒绝。前端家族由实际 TCP 控制监听地址决定（默认 IPv4；可选 `listenIp:"::1"`），可以与后端家族不同，因而支持 IPv4→IPv6、IPv6→IPv4 及同族，不需要额外的第三个 socket。
+- 客户端显式绑定其回环 UDP 源、在控制请求中声明完整数值地址和非零源端口。地址必须精确等于 TCP 对端（包括其它实际 127/8 对端），不得与授权 UDP 目标身份冲突。只接受该精确 UDP 源；按数值 IP+port+family 查已成功发送的目标索引，不因端口相同接受其它地址。IPv6 前端 BND 报实际 ATYP04/UDP 端口；响应头是实际后端来源，IPv4 10字节，IPv6 22字节，载荷至多8192字节（IPv6 整包最多8214字节）。不接受 ATYP03 或 FRAG。
+- 仍由两只独立拥有型 socket、有限已发送目标标记、同一绝对控制期限和原 worker 池维护。任一构造失败均不发布成功；控制结束或超时后资源释放，认证与 TCP 会话策略限制不变。每个报文本身没有密码学鉴权；该政策防止普通未授权源、目标和公开网络反射路径，并不抵抗具有本机原始 socket 特权的伪造，亦不保证受信 UDP 服务的请求/回复比例。没有通用速率限制、逐请求事务匹配、分片重组、任意 UDP 代理、跨公网 UDP 或 TLS/上游 UDP。
+
+`tests/udp_loopback.py` 与 `tests/udp_v2_loopback.py` 是可直接运行的自建客户端和真实回环后端，不需要外部服务器。v2 覆盖同端口不同 IPv4 地址、双族四种组合、真实 BND、绝对期限、空/NUL/8192字节、错误源与未授权响应、9-FD 部分构造及同进程重试；旧 v1 断言原样保留。TLS 独立入口仍明确拒绝任何 UDP。
 
 回环不是身份认证：未设 `auth` 时，同机能连接该端口的进程均可访问授权目标；启用认证后仍应保护明文入站凭据。不要把它指向不应被本机其他用户访问的服务。普通入口没有 TLS 终止或原生 TLS、密码学认证或多用户权限模型、TUN、通用 DNS、通配地址、公共代理、完整普通 HTTP 方法/请求体/持久连接/响应 chunked、信号驱动的优雅停机；也不是 sing-box 的替代品。
 
@@ -433,6 +463,7 @@ python3 -B tests/config_loopback.py ./out/yavo-proxy
 python3 -B tests/pressure_loopback.py ./out/yavo-proxy
 python3 -B tests/admission_loopback.py ./out/yavo-proxy
 python3 -B tests/udp_loopback.py ./out/yavo-proxy
+python3 -B tests/udp_v2_loopback.py ./out/yavo-proxy
 # HTTPS 测试还需要本机已安装 curl、openssl；不属于产品依赖。
 python3 -B tests/https_loopback.py ./out/yavo-proxy
 python3 -B tests/routes_loopback.py ./out/yavo-proxy
@@ -455,9 +486,9 @@ python3 -B tests/dns6_loopback.py ./out/yavo-proxy
 
 `.github/workflows/ci.yml` 的 pin 保持
 `msly/yavo@bd761b564bec48729dc22a3157fea4eb7ac9fa0b`（NET07/08 已验收合入）。Linux x86-64 从精确提交的公开 C 种子
-及锁定 Zig 构建实际编译器、验证种子固定点，保留格式、check、14 项原生项目测试（原13项保留）
+及锁定 Zig 构建实际编译器、验证种子固定点，保留格式、check、15 项原生项目测试（原14项保留）
 及项目默认构建，并将最终 Release 实际构建一次。默认/Release 两产物分别跑
-上文全部16个回环脚本（原202组+新9组），强制核对测试清单、状态、curl 和实际 Release
+上文全部17个回环脚本（原211组+新9组），强制核对测试清单、状态、curl 和实际 Release
 哈希。成功门后打包这一份实际测试过的 Release，绝不重新编译替代产物。
 `tools/package-smoke.py` 在同一 Linux runner 的新解包目录里使用空 HOME、
 明确 PATH 与子进程环境，实际验证 HTTP/SOCKS5/HTTPS、v2多地址、认证、配置拒绝、

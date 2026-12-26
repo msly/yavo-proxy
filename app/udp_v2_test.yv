@@ -1,0 +1,53 @@
+use std/net
+use config
+use route
+use udp_assoc
+use ip6
+
+fn rejected(text: str, cause: str) -> bool {
+    let _ = config.parse(text) catch e { return e.code == cause }
+    return false
+}
+
+fn main() {
+    let doc = "{\"version\":2,\"protocol\":\"socks5\",\"ipv6\":true,\"listenPort\":0,\"timeoutMs\":1000,\"targets\":[\"127.0.0.1:6281\",\"127.0.0.2:6281\",\"[::1]:6281\"],\"routes\":{\"127.0.0.1:6281\":\"direct\",\"127.0.0.2:6281\":\"direct\",\"[::1]:6281\":\"direct\"},\"udpAssociate\":true"
+    assert(rejected(format("${doc}}"), "udp-v2-unsupported"))
+    assert(rejected(format("${doc},\"udpTargets\":[\"127.0.0.1:6281\",\"[::1]:6281\"]}"), "udp-target-family"))
+    assert(rejected(format("${doc},\"udpTargets\":[\"127.0.0.3:6281\"]}"), "udp-target-not-authorized"))
+    let cfg = config.parse(format("${doc},\"udpTargets\":[\"127.0.0.1:6281\",\"127.0.0.2:6281\"]}")) catch _ { panic("UDP v2 config") }
+    assert(cfg.udpAssociate && cfg.routing.targets.len() == 3 && cfg.routing.udpTargets.len() == 2)
+    let v6 = config.parse(format("${doc},\"udpTargets\":[\"[::1]:6281\"]}")) catch _ { panic("UDP v6 config") }
+    let h4: Vec[byte] = [5, 3, 0, 1]
+    let h6: Vec[byte] = [5, 3, 0, 4]
+    let a4: Vec[byte] = [127, 0, 0, 2, 1, 2]
+    let a6: Vec[byte] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2]
+    let p4 = Endpoint{ip: "127.0.0.2".toString(), port: 32100}
+    let p6 = Endpoint{ip: "::1".toString(), port: 32100}
+    assert(udp_assoc.requestV2(h4, a4, p4, cfg.routing.udpTargets, true).port == 258)
+    assert(udp_assoc.requestV2(h4, a4, p6, cfg.routing.udpTargets, true).code == 2)
+    assert(udp_assoc.requestV2(h6, a6, p6, cfg.routing.udpTargets, true).port == 258)
+    assert(udp_assoc.requestV2(h6, a6, p6, cfg.routing.udpTargets, false).code == 8)
+    var wire: Vec[byte] = [0, 0, 0, 4]
+    ip6.appendWire(ip6.loopback(), &wire)
+    wire.push(24)
+    wire.push(137)
+    assert(udp_assoc.packetTarget(wire, v6.routing.udpTargets, true).index == 1)
+    assert(udp_assoc.packetTarget(wire, cfg.routing.udpTargets, true).index == 0)
+    assert(udp_assoc.packetTarget(wire, v6.routing.udpTargets, false).index == 0)
+    assert(udp_assoc.packetTarget(wire[0..21], v6.routing.udpTargets, true).index == 0)
+    var response: Vec[byte] = []
+    let data: Vec[byte] = [0, 255]
+    assert(udp_assoc.encodeTargetResponse(route.target6(ip6.loopback(), 6281), data, &response))
+    assert(response.len() == 24)
+    for i in 0..wire.len() { assert(response[i] == wire[i]) }
+    assert(response[22] == 0 && response[23] == 255)
+    wire[2] = 1
+    assert(udp_assoc.packetTarget(wire, v6.routing.udpTargets, true).index == 0)
+    let evil: Vec[byte] = [0, 0, 0, 1, 127, 0, 0, 3, 24, 137]
+    let first: Vec[byte] = [0, 0, 0, 1, 127, 0, 0, 1, 24, 137]
+    let second: Vec[byte] = [0, 0, 0, 1, 127, 0, 0, 2, 24, 137]
+    assert(udp_assoc.packetTarget(evil, cfg.routing.udpTargets, true).index == 0)
+    assert(udp_assoc.packetTarget(first, cfg.routing.udpTargets, true).index == 1)
+    assert(udp_assoc.packetTarget(second, cfg.routing.udpTargets, true).index == 2)
+    println("UDP v2 explicit same-family target subset and exact source/address/header contracts passed")
+}

@@ -91,8 +91,15 @@ pub fn hostnamePort(authority: str) -> int {
 
 // Numeric identity is the unsigned IPv4 value held in Yavo's wide int.
 // No alternate spellings, wildcard, multicast, reserved class E or
-// conservative last-octet broadcast spelling. TCP is the only v2 transport.
+// conservative last-octet broadcast spelling. UDP adds a separate narrower policy.
 pub fn loopbackIp() -> int { return 2130706433 }
+
+// This first v2 UDP transport is deliberately restricted to loopback.
+// IPv4 broadcast spelling is rejected by validIp; IPv6 has only ::1.
+pub fn isLoopback(target: Target) -> bool {
+    if target.ip == 0 { return ip6.same(address6(target), ip6.loopback()) }
+    return validIp(target.ip) && target.ip / 16777216 == 127
+}
 
 pub fn validIp(ip: int) -> bool {
     if ip < 16777216 || ip >= 3758096384 || ip % 256 == 255 { return false }
@@ -209,7 +216,7 @@ pub struct HostAlias {
 
 // Both config versions normalize to the same exact endpoint table. The
 // old per-port projection is retained only for the v1 compatibility tests;
-// actual TCP routing never uses it. UDP is deliberately v1-only.
+// actual TCP routing never uses it. V2 UDP selects an explicit direct subset.
 pub struct RoutePlan {
     targets: Vec[Target] = []
     multiAddress: bool = false
@@ -219,6 +226,7 @@ pub struct RoutePlan {
     hostAliases: Vec[HostAlias] = []
     dnsPort: int = 0
     dnsTimeoutMs: int = 0
+    udpTargets: Vec[Target] = []
 }
 
 pub fn legacyPlan(ports: []int) -> RoutePlan {

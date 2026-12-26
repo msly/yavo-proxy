@@ -9,11 +9,11 @@ COUNTS = {
     "pressure_loopback": 9, "admission_loopback": 9, "udp_loopback": 7,
     "https_loopback": 6, "routes_loopback": 10, "sessions_loopback": 10,
     "host_aliases_loopback": 10, "http_forward_loopback": 9,
-    "dns_loopback": 10, "endpoints_loopback": 7, "auth_loopback": 7, "ipv6_loopback": 12, "dns6_loopback": 9,
+    "dns_loopback": 10, "endpoints_loopback": 7, "auth_loopback": 7, "ipv6_loopback": 12, "dns6_loopback": 9, "udp_v2_loopback": 9,
 }
 NATIVE = {"app:" + name + "_test.yv" for name in (
     "protocol", "socks5", "config", "relay", "udp_assoc", "routes",
-    "session_policy", "host_alias", "http_forward", "dns", "endpoint", "auth", "ip6", "dns6",
+    "session_policy", "host_alias", "http_forward", "dns", "endpoint", "auth", "ip6", "dns6", "udp_v2",
 )}
 
 def require(condition, message):

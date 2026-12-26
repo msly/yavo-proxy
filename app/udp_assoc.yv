@@ -1,93 +1,203 @@
 use std/{net, tcp}
 use relay
 use route
+use ip6
 
-// Deliberately strict IPv4-only independent UDP association per TCP session.
-// With NO AUTH, explicit source port pinning avoids first-packet capture;
-// loopback and port ownership are not client authentication.
+// UDP uses exact numeric endpoints, not a hostname or an address family
+// inferred from a destination port. A declaration is never learned from
+// the first datagram. Loopback port ownership is not per-packet authentication.
 pub struct UdpRequest {
     code: byte
     port: int = 0
 }
 
-pub fn requestCode(head: []byte, address: []byte, allowed: []int) -> UdpRequest {
+fn shapeCode(head: []byte, address: []byte, allow6: bool) -> byte {
     if head.len() != 4 || head[0] != 5 || head[1] != 3 || head[2] != 0 {
-        return UdpRequest{code: 1}
+        return 1
     }
-    if head[3] != 1 { return UdpRequest{code: 8} }
-    if address.len() != 6 { return UdpRequest{code: 1} }
-    let source = int(address[4]) * 256 + int(address[5])
-    if address[0] != 127 || address[1] != 0 || address[2] != 0 || address[3] != 1 ||
-        source == 0 || route.selectPort(allowed, source) != 0 {
+    if head[3] == 1 {
+        if address.len() != 6 { return 1 }
+    } else if head[3] == 4 && allow6 {
+        if address.len() != 18 { return 1 }
+    } else { return 8 }
+    return 0
+}
+
+// Only an already shape-checked numeric address; zero port or invalid
+// address has no target identity. Shared by source declarations/datagrams.
+fn wireTarget(atyp: byte, address: []byte, offset: int) -> Target {
+    if offset < 0 || offset > address.len() { return Target{} }
+    if atyp == 1 {
+        if address.len() - offset < 6 { return Target{} }
+        let ip = route.wireIp(address, offset)
+        let port = int(address[offset + 4]) * 256 + int(address[offset + 5])
+        if !route.validIp(ip) || port == 0 { return Target{} }
+        return Target{ip: ip, port: port}
+    }
+    if atyp == 4 {
+        if address.len() - offset < 18 { return Target{} }
+        let ip = ip6.wire(address, offset) ?? return Target{}
+        let port = int(address[offset + 16]) * 256 + int(address[offset + 17])
+        if port == 0 { return Target{} }
+        return route.target6(ip, port)
+    }
+    return Target{}
+}
+
+// Original v1 classifier, including its precise rejection codes.
+pub fn requestCode(head: []byte, address: []byte, allowed: []int) -> UdpRequest {
+    let code = shapeCode(head, address, false)
+    if code != 0 { return UdpRequest{code: code} }
+    let source = wireTarget(head[3], address, 0)
+    if source.ip != route.loopbackIp() || source.port == 0 ||
+        route.selectPort(allowed, source.port) != 0 { return UdpRequest{code: 2} }
+    return UdpRequest{code: 0, port: source.port}
+}
+
+fn endpointTarget(endpoint: Endpoint) -> Target {
+    if let colon = endpoint.ip.find(":") {
+        let ip = ip6.parse(endpoint.ip) ?? return Target{}
+        return route.target6(ip, endpoint.port)
+    }
+    return Target{ip: route.ipv4(endpoint.ip), port: endpoint.port}
+}
+
+fn sameIp(a: Target, b: Target) -> bool {
+    if a.ip != b.ip { return false }
+    if a.ip != 0 { return true }
+    return ip6.same(route.address6(a), route.address6(b))
+}
+
+fn sameEndpoint(a: Target, b: Target) -> bool {
+    return a.port == b.port && sameIp(a, b)
+}
+
+// V2 source address must be exactly the actual control TCP peer, which
+// must itself be loopback. The declared nonzero UDP port is pinned.
+pub fn requestV2(head: []byte, address: []byte, peer: Endpoint, targets: []Target, allow6: bool) -> UdpRequest {
+    let code = shapeCode(head, address, allow6)
+    if code != 0 { return UdpRequest{code: code} }
+    let source = wireTarget(head[3], address, 0)
+    let actual = endpointTarget(peer)
+    if source.port == 0 || !route.isLoopback(actual) || !sameIp(source, actual) ||
+        route.targetIndexOf(targets, source) != 0 {
         return UdpRequest{code: 2}
     }
-    return UdpRequest{code: 0, port: source}
+    return UdpRequest{code: 0, port: source.port}
 }
 
 fn payloadLimit() -> int { return 8192 }
-fn packetLimit() -> int { return payloadLimit() + 10 }
+fn packetLimit() -> int { return payloadLimit() + 22 }
 
-// Drop malformed, fragmented, truncated or unauthorized datagrams. Never
-// assemble a destination from untrusted address text or perform DNS.
-pub fn targetPort(wire: []byte, allowed: []int) -> int {
-    if wire.len() < 10 || wire.len() > packetLimit() || wire[0] != 0 || wire[1] != 0 ||
-        wire[2] != 0 || wire[3] != 1 || wire[4] != 127 || wire[5] != 0 ||
-        wire[6] != 0 || wire[7] != 1 { return 0 }
-    return route.selectPort(allowed, int(wire[8]) * 256 + int(wire[9]))
+pub struct PacketTarget {
+    index: int = 0
+    header: int = 0
 }
 
-// The reply source was verified against the actual UDP sender and sent table.
-pub fn encodeResponse(source: int, data: []byte, out: inout Vec[byte]) -> bool {
+fn packetAddress(wire: []byte, allow6: bool) -> Target {
+    if wire.len() < 10 || wire[0] != 0 || wire[1] != 0 || wire[2] != 0 { return Target{} }
+    var header = 10
+    if wire[3] == 4 && allow6 {
+        header = 22
+    } else if wire[3] != 1 { return Target{} }
+    if wire.len() < header || wire.len() - header > payloadLimit() { return Target{} }
+    return wireTarget(wire[3], wire, 4)
+}
+
+// Original v1 classifier is retained and uses the same wire parser.
+pub fn targetPort(wire: []byte, allowed: []int) -> int {
+    let target = packetAddress(wire, false)
+    if target.ip != route.loopbackIp() { return 0 }
+    return route.selectPort(allowed, target.port)
+}
+
+// The index is into the immutable authorized UDP subset; never dial an
+// address merely because it occurs in a syntactically valid packet.
+pub fn packetTarget(wire: []byte, targets: []Target, allow6: bool) -> PacketTarget {
+    let target = packetAddress(wire, allow6)
+    let index = route.targetIndexOf(targets, target)
+    if index == 0 { return PacketTarget{} }
+    var header = 10
+    if target.ip == 0 { header = 22 }
+    return PacketTarget{index: index, header: header}
+}
+
+// Only a verified actual source is passed here. Appends its full numeric
+// address (including the family) and exactly the received payload.
+pub fn encodeTargetResponse(source: Target, data: []byte, out: inout Vec[byte]) -> bool {
     while out.len() > 0 { let _ = out.pop() }
-    if source < 1 || source > 65535 || data.len() > payloadLimit() { return false }
+    if source.port < 1 || source.port > 65535 || data.len() > payloadLimit() ||
+        !route.isLoopback(source) { return false }
     out.push(0)
     out.push(0)
     out.push(0)
-    out.push(1)
-    out.push(127)
-    out.push(0)
-    out.push(0)
-    out.push(1)
-    out.push(byte(source / 256))
-    out.push(byte(source % 256))
+    if source.ip == 0 {
+        out.push(4)
+        ip6.appendWire(route.address6(source), &out)
+    } else {
+        out.push(1)
+        out.push(byte(source.ip / 16777216))
+        out.push(byte(source.ip / 65536 % 256))
+        out.push(byte(source.ip / 256 % 256))
+        out.push(byte(source.ip % 256))
+    }
+    out.push(byte(source.port / 256))
+    out.push(byte(source.port % 256))
     for i in 0..data.len() { out.push(data[i]) }
     return true
+}
+
+pub fn encodeResponse(source: int, data: []byte, out: inout Vec[byte]) -> bool {
+    return encodeTargetResponse(Target{ip: route.loopbackIp(), port: source}, data, &out)
 }
 
 pub struct Association {
     private client: Endpoint
     private front: DatagramSocket
     private back: DatagramSocket
-    private boundPort: int
+    private bound: Target
 }
 
-fn endpoint(port: int) -> Endpoint {
-    return Endpoint{ip: "127.0.0.1".toString(), port: port}
+fn endpoint(target: Target) -> Endpoint {
+    return Endpoint{ip: route.addressText(target), port: target.port}
 }
 
-// Both sockets are owned by the TCP handler and close on all return paths.
-// Separate frontend and upstream sockets isolate packet direction. Reject a
-// relay binding that collides with any declared client or allowed target port.
-pub fn open(control: Stream, source: int, allowed: []int) -> Association ! tcp.Error {
+// Both sockets belong to one TCP handler. The client-facing socket uses
+// the TCP listener's actual loopback address; the upstream family comes
+// only from the explicitly selected, direct UDP target subset.
+pub fn open(control: Stream, source: int, targets: []Target, legacy: bool) -> Association ! tcp.Error {
+    if targets.len() == 0 || targets.len() > 16 || source < 1 || source > 65535 { return err(.InvalidArgument) }
     let tcpPeer = try net.peerEndpoint(control)
-    if tcpPeer.ip != "127.0.0.1" || source < 1 || source > 65535 ||
-        route.selectPort(allowed, source) != 0 { return err(.InvalidArgument) }
-    let front = try net.bindDatagram(endpoint(0))
-    let bound = try net.datagramPort(front)
-    if bound == source || route.selectPort(allowed, bound) != 0 { return err(.InvalidArgument) }
-    let back = try net.bindDatagram(endpoint(0))
-    let upstream = try net.datagramPort(back)
-    if upstream == source || upstream == bound || route.selectPort(allowed, upstream) != 0 {
-        return err(.InvalidArgument)
+    let tcpLocal = try net.localEndpoint(control)
+    var client = endpointTarget(tcpPeer)
+    client.port = source
+    var local = endpointTarget(tcpLocal)
+    if !route.isLoopback(client) || !route.isLoopback(local) || (client.ip == 0) != (local.ip == 0) ||
+        (legacy && (client.ip != route.loopbackIp() || local.ip != route.loopbackIp())) ||
+        route.targetIndexOf(targets, client) != 0 { return err(.InvalidArgument) }
+    let back6 = targets[0].ip == 0
+    for target in targets {
+        if !route.isLoopback(target) || target.chained || (target.ip == 0) != back6 {
+            return err(.InvalidArgument)
+        }
     }
-    return Association{client: endpoint(source), front: front, back: back, boundPort: bound}
+    local.port = 0
+    let front = try net.bindDatagram(endpoint(local))
+    local.port = try net.datagramPort(front)
+    if sameEndpoint(local, client) || route.targetIndexOf(targets, local) != 0 { return err(.InvalidArgument) }
+    var backLocal = Target{ip: route.loopbackIp()}
+    if back6 { backLocal = route.target6(ip6.loopback(), 0) }
+    let back = try net.bindDatagram(endpoint(backLocal))
+    backLocal.port = try net.datagramPort(back)
+    if sameEndpoint(backLocal, client) || sameEndpoint(backLocal, local) ||
+        route.targetIndexOf(targets, backLocal) != 0 { return err(.InvalidArgument) }
+    return Association{client: endpoint(client), front: front, back: back, bound: local}
 }
 
-pub fn port(association: Association) -> int { return association.boundPort }
+pub fn bound(association: Association) -> Target { return association.bound }
 
-// The transport has bounded timed reads, but no readiness multiplexer. Poll
-// each direction once per loop; each call is bounded by the same deadline.
-// No extra threads or unbounded polling/queue.
+// Bounded timed reads, no readiness multiplexer. Poll each direction once
+// per loop. Each call is limited by the same absolute control deadline.
 fn sliceMs(end: int) -> int ! tcp.Error {
     let remaining = try relay.remaining(end)
     if remaining > 5 { return 5 }
@@ -117,10 +227,8 @@ fn send(socket: DatagramSocket, peer: Endpoint, data: []byte, end: int) -> bool 
     return true
 }
 
-// Keep the received owner's endpoint local to the matching branch. There
-// is no need to move it out of a read-only enum pattern or clone it.
-fn forwardRequest(control: Stream, association: Association, allowed: []int, end: int,
-    controlData: inout Vec[byte], incoming: inout Vec[byte], sent: inout Vec[int]) -> bool ! tcp.Error {
+fn forwardRequest(control: Stream, association: Association, targets: []Target, allow6: bool, end: int,
+    controlData: inout Vec[byte], incoming: inout Vec[byte], sent: inout Vec[bool]) -> bool ! tcp.Error {
     let ms = try sliceMs(end)
     let received = net.receiveFrom(association.front, &incoming, packetLimit(), ms) catch e {
         match e {
@@ -132,14 +240,14 @@ fn forwardRequest(control: Stream, association: Association, allowed: []int, end
         .Truncated => {}
         .Received(peer) => {
             if peer.ip == association.client.ip && peer.port == association.client.port {
-                let target = targetPort(incoming, allowed)
-                if target > 0 {
+                let chosen = packetTarget(incoming, targets, allow6)
+                if chosen.index > 0 {
                     // Recheck after receive, before forwarding. Poll-based
                     // closure detection is not an atomic cross-socket event.
                     let open = try controlOpen(control, &controlData, end)
                     if !open { return false }
-                    let delivered = try send(association.back, endpoint(target), incoming[10..incoming.len()], end)
-                    if delivered && route.selectPort(sent, target) == 0 { sent.push(target) }
+                    let delivered = try send(association.back, endpoint(targets[chosen.index - 1]), incoming[chosen.header..incoming.len()], end)
+                    if delivered { sent[chosen.index - 1] = true }
                 }
             }
         }
@@ -147,7 +255,7 @@ fn forwardRequest(control: Stream, association: Association, allowed: []int, end
     return true
 }
 
-fn forwardResponse(control: Stream, association: Association, sent: []int, end: int,
+fn forwardResponse(control: Stream, association: Association, targets: []Target, sent: []bool, end: int,
     controlData: inout Vec[byte], payload: inout Vec[byte], outgoing: inout Vec[byte]) -> bool ! tcp.Error {
     let ms = try sliceMs(end)
     let response = net.receiveFrom(association.back, &payload, payloadLimit(), ms) catch e {
@@ -159,10 +267,12 @@ fn forwardResponse(control: Stream, association: Association, sent: []int, end: 
     match response {
         .Truncated => {}
         .Received(peer) => {
-            if peer.ip == "127.0.0.1" && route.selectPort(sent, peer.port) != 0 {
+            let source = endpointTarget(peer)
+            let index = route.targetIndexOf(targets, source)
+            if index > 0 && sent[index - 1] {
                 let open = try controlOpen(control, &controlData, end)
                 if !open { return false }
-                if encodeResponse(peer.port, payload, &outgoing) {
+                if encodeTargetResponse(source, payload, &outgoing) {
                     let _ = try send(association.front, association.client, outgoing, end)
                 }
             }
@@ -171,7 +281,7 @@ fn forwardResponse(control: Stream, association: Association, sent: []int, end: 
     return true
 }
 
-pub fn run(control: Stream, association: Association, allowed: []int, end: int) -> () ! tcp.Error {
+pub fn run(control: Stream, association: Association, targets: []Target, allow6: bool, end: int) -> () ! tcp.Error {
     var controlData: Vec[byte] = []
     controlData.reserve(1)
     var incoming: Vec[byte] = []
@@ -180,14 +290,14 @@ pub fn run(control: Stream, association: Association, allowed: []int, end: int) 
     payload.reserve(payloadLimit() + 1)
     var outgoing: Vec[byte] = []
     outgoing.reserve(packetLimit())
-    var sent: Vec[int] = []
-    sent.reserve(allowed.len())
+    var sent: Vec[bool] = []
+    for target in targets { sent.push(false) }
     loop {
         let live = try controlOpen(control, &controlData, end)
         if !live { return }
-        let requestLive = try forwardRequest(control, association, allowed, end, &controlData, &incoming, &sent)
+        let requestLive = try forwardRequest(control, association, targets, allow6, end, &controlData, &incoming, &sent)
         if !requestLive { return }
-        let responseLive = try forwardResponse(control, association, sent, end, &controlData, &payload, &outgoing)
+        let responseLive = try forwardResponse(control, association, targets, sent, end, &controlData, &payload, &outgoing)
         if !responseLive { return }
     }
 }

@@ -69,13 +69,13 @@ jobs:
           "$YAVO" build --project yavo.json --entry proxy -o out/yavo-proxy 2>&1 | tee "$EVIDENCE/build.txt"
           "$YAVO" build app/main.yv --release -o out/yavo-proxy-release 2>&1 | tee "$EVIDENCE/build-release.txt"
           sha256sum out/yavo-proxy-release | cut -d' ' -f1 | tee "$EVIDENCE/tested-release-sha256.txt"
-      - name: All 16 real loopback protocol, routing and pressure regressions
+      - name: All 17 real loopback protocol, routing and pressure regressions
         run: |
           set -euo pipefail
           EVIDENCE="$RUNNER_TEMP/proxy-evidence"
           suites=(loopback socks5_loopback config_loopback pressure_loopback admission_loopback
                   udp_loopback https_loopback routes_loopback sessions_loopback host_aliases_loopback
-                  http_forward_loopback dns_loopback endpoints_loopback auth_loopback ipv6_loopback dns6_loopback)
+                  http_forward_loopback dns_loopback endpoints_loopback auth_loopback ipv6_loopback dns6_loopback udp_v2_loopback)
           for profile in debug release; do
             binary=out/yavo-proxy
             if [[ "$profile" == release ]]; then binary=out/yavo-proxy-release; fi
