@@ -7,14 +7,14 @@ use route
 use outbound
 use auth
 
-fn textReply(client: Stream, text: str, ms: int) -> () ! tcp.Error {
+pub fn textReply(client: Stream, text: str, ms: int) -> () ! tcp.Error {
     var bytes: Vec[byte] = []
     bytes.reserve(text.len())
     for i in 0..text.len() { bytes.push(text[i]) }
     return net.write(client, bytes, ms)
 }
 
-fn reject(client: Stream, code: int, forwardEnabled: bool) {
+pub fn reject(client: Stream, code: int, forwardEnabled: bool) {
     var reason = "400 Bad Request"
     if code == 403 { reason = "403 Forbidden" }
     if code == 405 { reason = "405 Method Not Allowed" }
@@ -34,7 +34,7 @@ fn reject(client: Stream, code: int, forwardEnabled: bool) {
     let _ = textReply(client, response, 100)
 }
 
-fn gatewayError(e: tcp.Error) -> int {
+pub fn gatewayError(e: tcp.Error) -> int {
     match e {
         .Timeout => return 504
         _ => return 502
@@ -102,9 +102,13 @@ fn forwardHttp(client: Stream, peer: Stream, decision: protocol.Decision, end: i
     return 502
 }
 
-fn dispatchHttp(client: Stream, allowed: []int, routing: RoutePlan, head: sink Vec[byte],
-    early: []byte, budget: Budget, forwardEnabled: bool, credentials: Credentials) {
-    let end = budget.handshakeEnd
+pub interface HttpPolicy {
+    fn http(self, client: Stream, routing: RoutePlan, decision: protocol.Decision, early: []byte,
+        budget: Budget, forwardEnabled: bool)
+}
+
+fn dispatchHttp[P: HttpPolicy](client: Stream, allowed: []int, routing: RoutePlan, head: sink Vec[byte],
+    early: []byte, budget: Budget, forwardEnabled: bool, credentials: Credentials, policy: P) {
     let request = String.fromUtf8(head) catch _ {
         reject(client, 400, forwardEnabled)
         return
@@ -120,30 +124,38 @@ fn dispatchHttp(client: Stream, allowed: []int, routing: RoutePlan, head: sink V
         reject(client, 400, forwardEnabled)
         return
     }
-    // Never build a dial target from untrusted HTTP text. Both paths use the
-    // actual authorized numeric target and fully accepted upstream handshake.
-    let tunnel = outbound.connect(routing, decision.targetIndex, decision.dnsIndex, end) catch e {
-        reject(client, gatewayError(e), forwardEnabled)
-        return
-    }
-    if decision.forward {
-        let code = forwardHttp(client, tunnel.peer, decision, end)
-        if code != 0 { reject(client, code, forwardEnabled) }
-        return
-    }
-    let replyMs = relay.remaining(end) catch _ {
-        reject(client, 504, forwardEnabled)
-        return
-    }
-    textReply(client, "HTTP/1.1 200 Connection Established\r\n\r\n", replyMs) catch _ { return }
-    if early.len() > 0 {
-        let writeMs = relay.remaining(end) catch _ { return }
-        net.write(tunnel.peer, early, writeMs) catch _ { return }
-    }
-    let _ = relay.exchangeSession(client, tunnel.peer, budget)
+    policy.http(client, routing, decision, early, budget, forwardEnabled)
 }
 
-fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, forwardEnabled: bool, credentials: Credentials) {
+struct PlainHttp: HttpPolicy {
+    fn http(self, client: Stream, routing: RoutePlan, decision: protocol.Decision, early: []byte,
+        budget: Budget, forwardEnabled: bool) {
+        let end = budget.handshakeEnd
+        // Never build a dial target from untrusted HTTP text. Both paths use the
+        // actual authorized numeric target and fully accepted upstream handshake.
+        let tunnel = outbound.connect(routing, decision.targetIndex, decision.dnsIndex, end) catch e {
+            reject(client, gatewayError(e), forwardEnabled)
+            return
+        }
+        if decision.forward {
+            let code = forwardHttp(client, tunnel.peer, decision, end)
+            if code != 0 { reject(client, code, forwardEnabled) }
+            return
+        }
+        let replyMs = relay.remaining(end) catch _ {
+            reject(client, 504, forwardEnabled)
+            return
+        }
+        textReply(client, "HTTP/1.1 200 Connection Established\r\n\r\n", replyMs) catch _ { return }
+        if early.len() > 0 {
+            let writeMs = relay.remaining(end) catch _ { return }
+            net.write(tunnel.peer, early, writeMs) catch _ { return }
+        }
+        let _ = relay.exchangeSession(client, tunnel.peer, budget)
+    }
+}
+
+pub fn serveOneWith[P: HttpPolicy](client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, forwardEnabled: bool, credentials: Credentials, policy: P) {
     let end = budget.handshakeEnd
     var head: Vec[byte] = []
     var part: Vec[byte] = []
@@ -166,7 +178,7 @@ fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, 
             let k = head.len()
             if k >= 4 && head[k - 4] == 13 && head[k - 3] == 10 &&
                 head[k - 2] == 13 && head[k - 1] == 10 {
-                dispatchHttp(client, allowed, routing, take(&head), part[i + 1..n], budget, forwardEnabled, credentials)
+                dispatchHttp(client, allowed, routing, take(&head), part[i + 1..n], budget, forwardEnabled, credentials, policy)
                 return
             }
             if k >= protocol.headLimit() {
@@ -188,7 +200,7 @@ pub struct Handler: StreamHandler {
         if self.settings.socks {
             socks5.serveOne(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.udpAssociate, self.settings.credentials)
         } else {
-            serveOne(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.httpForward, self.settings.credentials)
+            serveOneWith(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.httpForward, self.settings.credentials, PlainHttp{})
         }
         return .Continue
     }

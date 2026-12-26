@@ -21,6 +21,17 @@ fn handshake(peer: Stream, destination: Target, end: int, multi: bool, allow6: b
     let selected = try relay.readExact(peer, 2, end)
     if selected[0] != 5 || selected[1] != 0 { return err(.InvalidArgument) }
 
+    let connect = try connectPacket(destination, allow6)
+    try net.write(peer, connect, try relay.remaining(end))
+    let header = try relay.readExact(peer, 4, end)
+    let size = try boundSize(header, allow6)
+    let address = try relay.readExact(peer, size, end)
+    return decodeBound(header, address, multi, allow6)
+}
+
+pub fn connectPacket(destination: Target, allow6: bool) -> Vec[byte] ! tcp.Error {
+    if destination.port < 1 || destination.port > 65535 { return err(.InvalidArgument) }
+    if destination.ip != 0 && !route.validIp(destination.ip) { return err(.InvalidArgument) }
     let ip = destination.ip
     var connect: Vec[byte] = [5, 1, 0]
     if ip == 0 {
@@ -34,18 +45,25 @@ fn handshake(peer: Stream, destination: Target, end: int, multi: bool, allow6: b
     }
     connect.push(byte(destination.port / 256))
     connect.push(byte(destination.port % 256))
-    try net.write(peer, connect, try relay.remaining(end))
-    let header = try relay.readExact(peer, 4, end)
-    if header[0] != 5 || header[1] != 0 || header[2] != 0 { return err(.InvalidArgument) }
-    if header[3] == 4 && allow6 {
-        let addr = try relay.readExact(peer, 18, end)
+    return connect
+}
+
+pub fn boundSize(header: []byte, allow6: bool) -> int ! tcp.Error {
+    if header.len() != 4 || header[0] != 5 || header[1] != 0 || header[2] != 0 { return err(.InvalidArgument) }
+    if header[3] == 1 { return 6 }
+    if header[3] == 4 && allow6 { return 18 }
+    return err(.InvalidArgument)
+}
+
+pub fn decodeBound(header: []byte, addr: []byte, multi: bool, allow6: bool) -> Target ! tcp.Error {
+    let size = try boundSize(header, allow6)
+    if addr.len() != size { return err(.InvalidArgument) }
+    if header[3] == 4 {
         let actual6 = ip6.wire(addr, 0) ?? return err(.InvalidArgument)
         let port = int(addr[16]) * 256 + int(addr[17])
         if port == 0 { return err(.InvalidArgument) }
         return route.target6(actual6, port)
     }
-    if header[3] != 1 { return err(.InvalidArgument) }
-    let addr = try relay.readExact(peer, 6, end)
     let bound = int(addr[4]) * 256 + int(addr[5])
     let actualIp = route.wireIp(addr, 0)
     if bound == 0 || !route.validIp(actualIp) || (!multi && actualIp != route.loopbackIp()) {
@@ -54,7 +72,7 @@ fn handshake(peer: Stream, destination: Target, end: int, multi: bool, allow6: b
     return Target{ip: actualIp, port: bound}
 }
 
-fn resolve(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> int ! tcp.Error {
+pub fn resolve(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> int ! tcp.Error {
     if index < 1 || index > routing.targets.len() { return err(.InvalidArgument) }
     if dnsIndex == 0 { return index }
     if dnsIndex < 1 || dnsIndex > routing.hostAliases.len() { return err(.InvalidArgument) }

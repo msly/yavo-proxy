@@ -136,3 +136,7 @@ BUILD-INFO.json 记录实际被验收应用源提交及树、打包提交及树�
 包外 SHA256SUMS 和包内 SHA256SUMS 分别校验压缩包和成员，不混为一谈。
 LICENSE-YAVO.txt 保留 Yavo 原 Apache-2.0 许可；LICENSE-NOTICE.txt 解释独立
 proxy 仓库尚未指定许可证。本包为仓库所有者测试自用，未自动创建正式发布或新增许可证。
+
+独立的 Linux x86-64 TLS 上游实验入口不在此普通运行包或既有普通 CI 门内。
+如需要实际 TLS 包裹 SOCKS5 上游，查看源码仓库的 native/README.md；不能用普通
+yavo-proxy 命令启用它，也不能将 HTTPS 透传当成代理自身 TLS。

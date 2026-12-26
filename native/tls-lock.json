@@ -1,0 +1,66 @@
+{
+  "profile": "experimental-linux-x86_64-static-openssl",
+  "yavo_commit": "c3f39ced6b325db1dc0dec8155141ec5aaa2ca56",
+  "yavo_tree": "c17c9fe9725d20aabc5708dea4c9b9b28f79ff8b",
+  "zig_version": "0.17.1",
+  "zig_sha256": "58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b",
+  "openssl_version": "3.5.10",
+  "headers": {
+    "include": {
+      "files": 140,
+      "tree_sha256": "f1ec9d1d60ab53a8fb3a8ca0dbd07ecd6908b4768333a369962a9d6638c6912e"
+    },
+    "arch_include": {
+      "files": 2,
+      "tree_sha256": "3b8f4d564dda3c8da0cd14954b0d2cde17d641c8b04fd43338c4471bcfabed67"
+    }
+  },
+  "archives": {
+    "libssl.a": "f29211b2a82c810d0b0d014eac57faae49f03af7fc28b1e4b44251d00b6b8ce6",
+    "libcrypto.a": "b88d834f50faece6a64217978710dfaa157b9f488460f14c8620087596649b3b",
+    "libz.a": "7818da3ec35f602c6f3ea5b0e574a208bb3e492a247e9c2fa994ee539d3c5069",
+    "libzstd.a": "e676109feb647fc46e658d9a85849723426dead95a487733fbfed06aff4060a4"
+  },
+  "dependency_metadata": {
+    "openssl": {
+      "version": "3.5.10",
+      "source": "https://www.openssl.org",
+      "archives": [
+        "libssl.a",
+        "libcrypto.a"
+      ],
+      "notice": "libssl-dev/copyright",
+      "license_summary": "Apache-2.0 upstream; package notice includes additional file-specific terms"
+    },
+    "zlib": {
+      "version": "1.3.1",
+      "source": "https://zlib.net/",
+      "archives": [
+        "libz.a"
+      ],
+      "notice": "zlib1g-dev/copyright",
+      "license_summary": "Zlib"
+    },
+    "zstd": {
+      "version": "1.5.7",
+      "source": "https://github.com/facebook/zstd",
+      "archives": [
+        "libzstd.a"
+      ],
+      "notice": "libzstd-dev/copyright",
+      "license_summary": "BSD-3-Clause or GPL-2 as specified for upstream files; other file-specific terms in notice"
+    }
+  },
+  "package_notices_sha256": {
+    "libssl-dev/copyright": "6a7da622fe0637a334d2a8fc470852d2ffb77d9a2b2f930f854e32a41ad6ef35",
+    "zlib1g-dev/copyright": "9e5b96d63773a5d177ba264254390f792be07e41748ebd94730981c6cac31cc6",
+    "libzstd-dev/copyright": "5cec9fef4d3fa7e0371fbef4ec3fc416e0105dc2a9922117f84e825cb11f50f8"
+  },
+  "common_licenses_sha256": {
+    "Apache-2.0": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "Artistic": "dd90d4f42e4dcadf5a7c09eea0189d93c7b37ae560c91f0f6d5233ed3b9292a2",
+    "GPL-1": "49c007bafb5ad6dd9f9d4dae4d3ac0461975498150c05d684c551f0914ab486c",
+    "GPL-2": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6"
+  },
+  "version_evidence": "Installed public header macros and pkg-config outputs; exact local archive bytes, not an official upstream source archive or a reproducible cross-runner package revision."
+}

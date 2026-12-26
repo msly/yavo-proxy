@@ -1,0 +1,141 @@
+// Separate explicitly TLS-enabled Linux executable. The ordinary main does
+// not import native.Resource or link an OpenSSL archive.
+use std/{args, fs, net, netserve, os, tcp}
+use config
+use route
+use relay
+use session
+use socks5
+use startup
+use protocol
+use outbound
+use tls/tls_transport
+
+struct SecureTunnel {
+    tube: Tube
+    bound: Target
+}
+
+fn secureConnect(encoded: []byte, routing: RoutePlan, index: int, dnsIndex: int, end: int) -> SecureTunnel ! tcp.Error {
+    let selected = try outbound.resolve(routing, index, dnsIndex, end)
+    let target = routing.targets[selected - 1]
+    let hop = routing.upstreamPort
+    // This first slice requires every authorized target to use the explicitly
+    // TLS-wrapped upstream. No direct or plaintext retry, even on TLS error.
+    if !target.chained || hop < 1 || hop > 65535 ||
+        route.targetIndex(routing.targets, route.loopbackIp(), hop) != 0 { return err(.InvalidArgument) }
+    var tube = try tls_transport.open(encoded, hop, end)
+    let bound = try tls_transport.connectSocks(&tube, target, routing, end)
+    return SecureTunnel{tube: tube, bound: bound}
+}
+
+struct TlsHandler: StreamHandler + HttpPolicy + SocksPolicy {
+    settings: Config
+    encoded: Vec[byte]
+    fn handle(self, stream: Stream) -> ServeAction {
+        let start = tcp.nowMs()
+        let end = start + self.settings.timeoutMs
+        var hard = end
+        if self.settings.tcpMaxSessionMs > 0 { hard = start + self.settings.tcpMaxSessionMs }
+        let budget = Budget{handshakeEnd: end, hardEnd: hard, idleMs: self.settings.tcpIdleMs}
+        if self.settings.socks {
+            socks5.serveOneWith(stream, self.settings.targetPorts, self.settings.routing, budget, false, self.settings.credentials, self)
+        } else {
+            session.serveOneWith(stream, self.settings.targetPorts, self.settings.routing, budget, false, self.settings.credentials, self)
+        }
+        return .Continue
+    }
+    fn http(self, client: Stream, routing: RoutePlan, decision: protocol.Decision, early: []byte,
+        budget: Budget, forwardEnabled: bool) {
+        if decision.forward || forwardEnabled {
+            session.reject(client, 405, false)
+            return
+        }
+        let end = budget.handshakeEnd
+        var tunnel = secureConnect(self.encoded, routing, decision.targetIndex, decision.dnsIndex, end) catch e {
+            session.reject(client, session.gatewayError(e), false)
+            return
+        }
+        let ms = relay.remaining(end) catch _ {
+            session.reject(client, 504, false)
+            return
+        }
+        session.textReply(client, "HTTP/1.1 200 Connection Established\r\n\r\n", ms) catch _ { return }
+        if early.len() > 0 { tls_transport.write(&tunnel.tube, early, end) catch _ { return } }
+        let _ = tls_transport.exchange(&tunnel.tube, client, budget)
+    }
+    fn socks(self, client: Stream, routing: RoutePlan, decision: socks5.Decision, budget: Budget) {
+        let end = budget.handshakeEnd
+        var tunnel = secureConnect(self.encoded, routing, decision.targetIndex, decision.dnsIndex, end) catch _ {
+            socks5.fail(client, 1)
+            return
+        }
+        let response = socks5.boundReplyTarget(tunnel.bound, routing.ipv6) catch _ {
+            socks5.fail(client, 1)
+            return
+        }
+        let ms = relay.remaining(end) catch _ {
+            socks5.fail(client, 1)
+            return
+        }
+        net.write(client, response, ms) catch _ { return }
+        let _ = tls_transport.exchange(&tunnel.tube, client, budget)
+    }
+}
+
+fn readTrust(host: str, path: str) -> Vec[byte] ! int {
+    // The directory capability and temporary CA bytes drop before any
+    // listener is opened. Only bounded immutable encoded trust is shared.
+    let root = fs.openDir(".") catch _ {
+        eprintln("TLS CA root unavailable")
+        return err(2)
+    }
+    let ca = fs.readDirBytes(root, path, 65280) catch _ {
+        eprintln("TLS CA read failed")
+        return err(2)
+    }
+    var encoded: Vec[byte] = [byte(host.len())]
+    for i in 0..host.len() { encoded.push(host[i]) }
+    for b in ca { encoded.push(b) }
+    return encoded
+}
+
+fn run() -> int {
+    let argv = os.args()
+    let usage = "usage: yavo-proxy-tls --config FILE --tls-name DNS_NAME --tls-ca RELATIVE_CA_PEM\n"
+    if args.isHelp(argv) { return args.writeHelp(usage) }
+    if argv.len() != 7 || argv[1] != "--config" || argv[3] != "--tls-name" || argv[5] != "--tls-ca" ||
+        argv[2].len() == 0 || argv[2].startsWith("-") || !route.validHostname(argv[4]) ||
+        argv[6].len() == 0 || argv[6].startsWith("-") {
+        return args.badUsage(usage)
+    }
+    let settings = config.load(argv[2]) catch e {
+        eprintln(format("config: ${e.code} at byte ${e.offset}"))
+        return 2
+    }
+    if settings.httpForward || settings.udpAssociate || settings.routing.upstreamPort == 0 {
+        eprintln("TLS upstream requires CONNECT-only TCP and explicit upstream")
+        return 2
+    }
+    for target in settings.routing.targets {
+        if !target.chained {
+            eprintln("TLS upstream requires all configured targets to route to the explicit upstream")
+            return 2
+        }
+    }
+    // A single explicit user-authorized CA relative to fixed cwd. Read once,
+    // fail before binding on invalid input. No system CA or network discovery.
+    let encoded = readTrust(argv[4], argv[6]) catch code { return code }
+    if !tls_transport.checkConfig(encoded) {
+        eprintln("TLS CA or identity invalid")
+        return 2
+    }
+    let ready = startup.prepare(settings) catch code { return code }
+    let handler = TlsHandler{settings: settings, encoded: encoded}
+    return startup.serve(ready, handler)
+}
+
+fn main() {
+    let rc = run()
+    if rc != 0 { os.exit(rc) }
+}

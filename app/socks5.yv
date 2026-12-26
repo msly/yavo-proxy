@@ -140,14 +140,16 @@ pub fn boundReply6(ip: Ip6, port: int) -> Vec[byte] ! tcp.Error {
     return msg
 }
 
-fn tunnelReply(tunnel: Tunnel, allow6: bool) -> Vec[byte] ! tcp.Error {
-    if let bound = tunnel.bound {
-        if bound.ip == 0 {
-            if !allow6 { return err(.InvalidArgument) }
-            return boundReply6(route.address6(bound), bound.port)
-        }
-        return boundReply(route.ipText(bound.ip), bound.port)
+pub fn boundReplyTarget(bound: Target, allow6: bool) -> Vec[byte] ! tcp.Error {
+    if bound.ip == 0 {
+        if !allow6 { return err(.InvalidArgument) }
+        return boundReply6(route.address6(bound), bound.port)
     }
+    return boundReply(route.ipText(bound.ip), bound.port)
+}
+
+fn tunnelReply(tunnel: Tunnel, allow6: bool) -> Vec[byte] ! tcp.Error {
+    if let bound = tunnel.bound { return boundReplyTarget(bound, allow6) }
     let bound = try net.localEndpoint(tunnel.peer)
     if allow6 {
         if let colon = bound.ip.find(":") {
@@ -158,12 +160,16 @@ fn tunnelReply(tunnel: Tunnel, allow6: bool) -> Vec[byte] ! tcp.Error {
     return boundReply(bound.ip, bound.port)
 }
 
-fn fail(client: Stream, code: byte) {
+pub fn fail(client: Stream, code: byte) {
     let msg: Vec[byte] = [5, code, 0, 1, 0, 0, 0, 0, 0, 0]
     let _ = net.write(client, msg, 100)
 }
 
-pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, udpEnabled: bool, credentials: Credentials) {
+pub interface SocksPolicy {
+    fn socks(self, client: Stream, routing: RoutePlan, decision: Decision, budget: Budget)
+}
+
+pub fn serveOneWith[P: SocksPolicy](client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, udpEnabled: bool, credentials: Credentials, policy: P) {
     let end = budget.handshakeEnd
     let greeting = relay.readExact(client, 2, end) catch _ { return }
     if greeting[0] != 5 { return }
@@ -223,20 +229,31 @@ pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budg
         return
     }
 
-    // A selected upstream must fully accept the CONNECT before we reply.
-    // A direct dial is never a fallback after a failed upstream handshake.
-    let tunnel = outbound.connect(routing, decision.targetIndex, decision.dnsIndex, end) catch _ {
-        fail(client, 1)
-        return
+    policy.socks(client, routing, decision, budget)
+}
+
+struct PlainSocks: SocksPolicy {
+    fn socks(self, client: Stream, routing: RoutePlan, decision: Decision, budget: Budget) {
+        let end = budget.handshakeEnd
+        // A selected upstream must fully accept the CONNECT before we reply.
+        // A direct dial is never a fallback after a failed upstream handshake.
+        let tunnel = outbound.connect(routing, decision.targetIndex, decision.dnsIndex, end) catch _ {
+            fail(client, 1)
+            return
+        }
+        let response = tunnelReply(tunnel, routing.ipv6) catch _ {
+            fail(client, 1)
+            return
+        }
+        let replyMs = relay.remaining(end) catch _ {
+            fail(client, 1)
+            return
+        }
+        net.write(client, response, replyMs) catch _ { return }
+        let _ = relay.exchangeSession(client, tunnel.peer, budget)
     }
-    let response = tunnelReply(tunnel, routing.ipv6) catch _ {
-        fail(client, 1)
-        return
-    }
-    let replyMs = relay.remaining(end) catch _ {
-        fail(client, 1)
-        return
-    }
-    net.write(client, response, replyMs) catch _ { return }
-    let _ = relay.exchangeSession(client, tunnel.peer, budget)
+}
+
+pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, udpEnabled: bool, credentials: Credentials) {
+    serveOneWith(client, allowed, routing, budget, udpEnabled, credentials, PlainSocks{})
 }

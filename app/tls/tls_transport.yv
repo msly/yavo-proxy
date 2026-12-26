@@ -1,0 +1,266 @@
+// Explicit experimental NET11 resource. One owner per worker invocation.
+// Unlike the ordinary relay, this never shares or moves SSL state to a thread.
+use std/{native, net, tcp}
+use relay
+use route
+use outbound
+
+pub struct Tube {
+    private stream: Stream
+    private owner: native.Resource
+    private input: Vec[byte]
+    private output: Vec[byte]
+    private cipher: Vec[byte]
+    private sentClose: bool = false
+    private receivedClose: bool = false
+}
+
+// The current borrow checker conservatively locks the aggregate through
+// an inout field. Move caller-owned buffers out and back (no clone/alloc
+// or alias): the native owner stays put, and buffer capacities are retained.
+fn invoke(t: inout Tube, limit: int) -> int ! tcp.Error {
+    let input = take(&t.input)
+    var output = take(&t.output)
+    let n = native.applyResource("yavo_native_proxy_tls", &t.owner, input, &output, limit) catch _ {
+        t.input = input
+        t.output = output
+        return err(.InvalidArgument)
+    }
+    t.input = input
+    t.output = output
+    return n
+}
+
+// Native errors are fail-closed protocol errors, not fabricated TCP EOF.
+fn operation(t: inout Tube, command: byte, data: []byte, limit: int) -> int ! tcp.Error {
+    while t.input.len() > 0 { let _ = t.input.pop() }
+    t.input.push(command)
+    for b in data { t.input.push(b) }
+    return invoke(&t, limit)
+}
+
+fn emptyOperation(t: inout Tube, command: byte, limit: int) -> int ! tcp.Error {
+    let empty: Vec[byte] = []
+    return operation(&t, command, empty, limit)
+}
+
+fn flush(t: inout Tube, end: int) -> int ! tcp.Error {
+    var sent = 0
+    loop {
+        let n = try emptyOperation(&t, 2, 16384)
+        if n == 0 { return sent }
+        try net.write(t.stream, t.output, try relay.remaining(end))
+        sent += n
+        // The fixed BIO pair can hold 64 KiB. No unbounded drain.
+        if sent > 65536 { return err(.InvalidArgument) }
+    }
+}
+
+fn window(t: inout Tube) -> int ! tcp.Error {
+    let n = try emptyOperation(&t, 6, 4)
+    if n != 4 { return err(.InvalidArgument) }
+    let limit = int(t.output[0]) * 16777216 + int(t.output[1]) * 65536 +
+        int(t.output[2]) * 256 + int(t.output[3])
+    if limit < 1 || limit > 65536 { return err(.InvalidArgument) }
+    if limit > 8192 { return 8192 }
+    return limit
+}
+
+// Read an encrypted fragment only when OpenSSL requests input. A raw TCP
+// EOF before an authenticated close_notify is a truncation/failure.
+fn receive(t: inout Tube, end: int, pollMs: int) -> bool ! tcp.Error {
+    let limit = try window(&t)
+    var ms = try relay.remaining(end)
+    if pollMs > 0 && ms > pollMs { ms = pollMs }
+    var cipher = take(&t.cipher)
+    let n = net.readInto(t.stream, &cipher, limit, ms) catch e {
+        t.cipher = cipher
+        if pollMs > 0 {
+            match e { .Timeout => return false, _ => {} }
+        }
+        return err(e)
+    }
+    if n == 0 {
+        t.cipher = cipher
+        return err(.Closed)
+    }
+    // The local cipher is a distinct owner during iteration.
+    while t.input.len() > 0 { let _ = t.input.pop() }
+    t.input.push(1)
+    for b in cipher { t.input.push(b) }
+    t.cipher = cipher
+    let received = try invoke(&t, 0)
+    if received != 0 { return err(.InvalidArgument) }
+    return true
+}
+
+fn signal(t: inout Tube, command: byte, data: []byte, end: int) -> int ! tcp.Error {
+    let n = try operation(&t, command, data, 1)
+    if n != 1 { return err(.InvalidArgument) }
+    let state = int(t.output[0])
+    let sent = try flush(&t, end)
+    if state == 1 && sent == 0 { return err(.InvalidArgument) }
+    return state
+}
+
+fn control(t: inout Tube, command: byte, data: []byte, end: int) -> () ! tcp.Error {
+    loop {
+        let _ = try relay.remaining(end)
+        let state = try signal(&t, command, data, end)
+        if state == 2 { return }
+        if state == 0 {
+            let _ = try receive(&t, end, 0)
+        } else if state != 1 { return err(.InvalidArgument) }
+    }
+}
+
+pub fn checkConfig(settings: []byte) -> bool {
+    var slot: ?native.Resource = none
+    native.openResource("yavo_native_proxy_tls", settings, &slot) catch _ { return false }
+    return true
+}
+
+pub fn open(settings: []byte, hop: int, end: int) -> Tube ! tcp.Error {
+    if hop < 1 || hop > 65535 { return err(.InvalidArgument) }
+    var slot: ?native.Resource = none
+    native.openResource("yavo_native_proxy_tls", settings, &slot) catch _ {
+        return err(.InvalidArgument)
+    }
+    let owner = take(&slot) ?? return err(.InvalidArgument)
+    let stream = try net.connect(Endpoint{ip: "127.0.0.1".toString(), port: hop}, try relay.remaining(end))
+    var t = Tube{stream: stream, owner: owner, input: [], output: [], cipher: []}
+    t.input.reserve(8193)
+    t.output.reserve(16384)
+    t.cipher.reserve(8192)
+    let empty: Vec[byte] = []
+    try control(&t, 0, empty, end)
+    return t
+}
+
+// SSL_write_ex retains its retry contract after WANT_*: keep the exact same
+// borrowed bytes until completion, never retry a failed TCP whole write.
+pub fn write(t: inout Tube, data: []byte, end: int) -> () ! tcp.Error {
+    if t.sentClose { return err(.Closed) }
+    var at = 0
+    while at < data.len() {
+        var next = at + 8192
+        if next > data.len() { next = data.len() }
+        try control(&t, 3, data[at..next], end)
+        at = next
+    }
+}
+
+// Positive = plaintext, zero = authenticated TLS EOF, -1 = finite poll
+// timeout. Do not discard coalesced data after a SOCKS field; SSL buffers it.
+pub fn read(t: inout Tube, dst: inout Vec[byte], limit: int, end: int, pollMs: int) -> int ! tcp.Error {
+    while dst.len() > 0 { let _ = dst.pop() }
+    if limit < 1 || limit > 8192 { return err(.InvalidArgument) }
+    if t.receivedClose { return 0 }
+    loop {
+        let _ = try relay.remaining(end)
+        let n = try emptyOperation(&t, 4, limit + 1)
+        if n < 1 { return err(.InvalidArgument) }
+        let state = int(t.output[0])
+        if state == 2 {
+            if n <= 1 || n > limit + 1 { return err(.InvalidArgument) }
+            for i in 1..n { dst.push(t.output[i]) }
+        } else if n != 1 { return err(.InvalidArgument) }
+        let sent = try flush(&t, end)
+        if state == 2 { return dst.len() }
+        if state == 3 {
+            t.receivedClose = true
+            return 0
+        }
+        if state == 0 {
+            if !(try receive(&t, end, pollMs)) { return -1 }
+        } else if state != 1 || sent == 0 { return err(.InvalidArgument) }
+    }
+}
+
+pub fn readExact(t: inout Tube, need: int, end: int) -> Vec[byte] ! tcp.Error {
+    var dst: Vec[byte] = []
+    var part: Vec[byte] = []
+    dst.reserve(need)
+    while dst.len() < need {
+        let n = try read(&t, &part, need - dst.len(), end, 0)
+        if n == 0 { return err(.Closed) }
+        for b in part { dst.push(b) }
+    }
+    return dst
+}
+
+pub fn connectSocks(t: inout Tube, target: Target, routing: RoutePlan, end: int) -> Target ! tcp.Error {
+    let greet: Vec[byte] = [5, 1, 0]
+    try write(&t, greet, end)
+    let selected = try readExact(&t, 2, end)
+    if selected[0] != 5 || selected[1] != 0 { return err(.InvalidArgument) }
+    let packet = try outbound.connectPacket(target, routing.ipv6)
+    try write(&t, packet, end)
+    let header = try readExact(&t, 4, end)
+    let size = try outbound.boundSize(header, routing.ipv6)
+    let address = try readExact(&t, size, end)
+    return outbound.decodeBound(header, address, routing.multiAddress, routing.ipv6)
+}
+
+fn shutdown(t: inout Tube, end: int) -> () ! tcp.Error {
+    if t.sentClose { return }
+    let empty: Vec[byte] = []
+    try control(&t, 5, empty, end)
+    t.sentClose = true
+}
+
+fn liveEnd(budget: Budget, last: int) -> int {
+    var end = budget.hardEnd
+    if budget.idleMs > 0 && last + budget.idleMs < end { end = last + budget.idleMs }
+    return end
+}
+
+// Single owner, bounded alternating polling. TLS cannot be Send/Sync. No
+// thread or ciphertext queue is added; a stalled whole write fails within
+// the current finite session budget, never retries an unknown prefix.
+pub fn exchange(t: inout Tube, client: Stream, budget: Budget) -> () ! tcp.Error {
+    var outgoing: Vec[byte] = []
+    var incoming: Vec[byte] = []
+    outgoing.reserve(8192)
+    incoming.reserve(8192)
+    var clientClosed = false
+    var last = tcp.nowMs()
+    var upstreamPoll = 20
+    loop {
+        var end = liveEnd(budget, last)
+        let n = try read(&t, &incoming, 8192, end, upstreamPoll)
+        upstreamPoll = 20
+        if n == 0 {
+            // A real close_notify deserves its reply even if the plaintext
+            // client has already closed. Never treat a raw EOF as this path.
+            try shutdown(&t, end)
+            try net.shutdownWrite(client)
+            return
+        }
+        if n > 0 {
+            try net.write(client, incoming, try relay.remaining(end))
+            let now = tcp.nowMs()
+            if now >= end { return err(.Timeout) }
+            last = now
+        }
+        if clientClosed { continue }
+        end = liveEnd(budget, last)
+        var ms = try relay.remaining(end)
+        var clientPoll = 20
+        if n > 0 { clientPoll = 1 }
+        if ms > clientPoll { ms = clientPoll }
+        let sent = net.readInto(client, &outgoing, 8192, ms) catch e {
+            match e { .Timeout => continue, _ => return err(e) }
+        }
+        if sent == 0 {
+            try shutdown(&t, end)
+            clientClosed = true
+        } else {
+            try write(&t, outgoing, end)
+            let now = tcp.nowMs()
+            if now >= end { return err(.Timeout) }
+            last = now
+            upstreamPoll = 1
+        }
+    }
+}
