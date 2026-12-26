@@ -46,6 +46,7 @@ jobs:
           curl -qfsSL --proto '=https' --proto-redir '=https' --max-filesize 2097152 https://openssl-library.org/source/pubkeys.asc -o "$D/pubkeys.asc"
           printf '%s  %s\n' 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 "$D/source.tar.gz" |sha256sum -c -
           python3 -B tests/portable_gpg_status.py
+          python3 -B tests/native_tls_target_probe.py
           python3 -B tools/build-native-tls-candidate.py --phase deps --platform windows-x86_64 \
             --compiler-source .ci-yavo --zig "$zig" --source "$D/source.tar.gz" \
             --signature "$D/source.asc" --keys "$D/pubkeys.asc" --work "$RUNNER_TEMP/p33-deps-build"

@@ -78,6 +78,35 @@ def context(a):
     write_json(run.evidence/"host.json",env_identity)
     return s,run,env_identity
 
+def actual_target_probe(log,zig,source,profile):
+    # Zig emits the actual executable invocation followed by a separate
+    # "clang -cc1 version ..." diagnostic. The latter isn't a compiler
+    # invocation and cannot satisfy any target assertion. Only the actual
+    # selected Zig executable, exact source and "-cc1" verb qualify.
+    norm=lambda p:os.path.normcase(os.path.abspath(str(p)))
+    rows=[]
+    for row in log.splitlines():
+        if "-cc1" not in row:continue
+        t=shlex.split(row)
+        if t[:3]==["clang","-cc1","version"]:continue
+        if len(t)<2 or t[1]!="-cc1":continue
+        require(norm(t[0])==norm(zig),"unexpected cc1 executable in actual probe")
+        require(any(norm(v)==norm(source) for v in t[2:] if not v.startswith("-")),"actual probe source missing")
+        def one(flag):
+            values=[t[i+1] for i,v in enumerate(t[:-1]) if v==flag]
+            require(values and len(set(values))==1,"actual "+flag+" missing or conflicting")
+            return values[0]
+        triple=one("-triple");cpu=one("-target-cpu")
+        features={t[i+1] for i,v in enumerate(t[:-1]) if v=="-target-feature"}
+        if profile=="windows-x86_64":
+            require(triple.startswith("x86_64-") and "windows" in triple and "gnu" in triple and cpu=="x86-64" and
+                    all("-"+f in features and "+"+f not in features for f in ("avx","avx2","avx512f","avx512vl","bmi2")),
+                    "target probe CPU/triple is not explicit Windows baseline")
+        else:require(profile=="macos-arm64" and triple.startswith(("arm64-","aarch64-")) and "apple" in triple and "macos" in triple,"target probe is not macOS arm64")
+        rows.append(dict(triple=triple,cpu=cpu,feature_sha256=hashlib.sha256("\n".join(sorted(features)).encode()).hexdigest()))
+    require(len(rows)==1,"exactly one successful actual cc1 target probe required")
+    return rows
+
 def probe(a,s,run):
     src=a.work/"target-probe.c";src.write_text("int native_target_probe(int x) { return x+1; }\n",encoding="ascii")
     obj=a.work/"target-probe.o"
@@ -85,21 +114,7 @@ def probe(a,s,run):
     b=obj.read_bytes()
     if a.platform=="windows-x86_64":require(len(b)>20 and b[:2]==b"\x64\x86","actual object is not AMD64 COFF")
     else:require(len(b)>32 and b[:4]==b"\xcf\xfa\xed\xfe" and struct.unpack_from("<I",b,4)[0]==0x100000c,"actual object is not arm64 Mach-O")
-    rows=[]
-    for row in (run.evidence/"target-probe.stderr").read_text(encoding="utf-8",errors="strict").splitlines():
-        if "-cc1" not in row:continue
-        t=shlex.split(row)
-        if "-cc1" not in t:continue
-        require("-triple" in t and "-target-cpu" in t,"actual target or CPU missing")
-        triple=t[t.index("-triple")+1];cpu=t[t.index("-target-cpu")+1]
-        features={t[i+1] for i,v in enumerate(t[:-1]) if v=="-target-feature"}
-        if a.platform=="windows-x86_64":
-            require(triple.startswith("x86_64-") and "windows" in triple and "gnu" in triple and cpu=="x86-64" and
-                    all("-"+f in features and "+"+f not in features for f in ("avx","avx2","avx512f","avx512vl","bmi2")),
-                    "target probe CPU/triple is not explicit Windows baseline")
-        else:require(triple.startswith(("arm64-","aarch64-")) and "apple" in triple and "macos" in triple,"target probe is not macOS arm64")
-        rows.append(dict(triple=triple,cpu=cpu,feature_sha256=hashlib.sha256("\n".join(sorted(features)).encode()).hexdigest()))
-    require(rows,"successful actual cc1 target probe absent")
+    rows=actual_target_probe((run.evidence/"target-probe.stderr").read_text(encoding="utf-8",errors="strict"),a.zig,src,a.platform)
     write_json(run.evidence/"target-probe.json",dict(object_sha256=sha(obj),observed=rows))
     return sha(obj)
 
