@@ -91,6 +91,7 @@ pub struct HostAlias {
     host: String
     requestedPort: int
     targetPort: int
+    dns: bool = false
 }
 
 pub fn aliasPort(aliases: []HostAlias, host: str, requested: int) -> int {
@@ -109,22 +110,48 @@ pub struct RoutePlan {
     upstreamPort: int = 0
     upstreamTargets: Vec[int] = []
     hostAliases: Vec[HostAlias] = []
+    dnsPort: int = 0
+    dnsTimeoutMs: int = 0
 }
 
-// The alias selects the existing authorized numeric endpoint; the routing
-// and dial path only see that actual port. Never fall back by port alone.
+// A positive dnsIndex references the operator's immutable alias record
+// (one-based); numeric and static alias selections never request DNS.
+pub struct Selection {
+    port: int = 0
+    dnsIndex: int = 0
+}
+
+pub fn selectNamed(allowed: []int, plan: RoutePlan, host: str, requested: int) -> Selection {
+    for i in 0..plan.hostAliases.len() {
+        let a: &HostAlias = &plan.hostAliases[i]
+        if a.requestedPort == requested && sameAscii(a.host, host) {
+            let port = selectPort(allowed, a.targetPort)
+            if port == 0 { return Selection{} }
+            if a.dns { return Selection{port: port, dnsIndex: i + 1} }
+            return Selection{port: port}
+        }
+    }
+    return Selection{}
+}
+
+pub fn selectAuthority(allowed: []int, plan: RoutePlan, authority: str) -> Selection {
+    let numeric = authorityPort(authority)
+    if numeric != 0 { return Selection{port: selectPort(allowed, numeric)} }
+    if plan.hostAliases.len() == 0 { return Selection{} }
+    let requested = hostnamePort(authority)
+    if requested == 0 { return Selection{} }
+    let colon = authority.find(":") ?? return Selection{}
+    return selectNamed(allowed, plan, authority[0..colon], requested)
+}
+
+// The numeric-only projection is not proof that DNS has succeeded. The
+// network path must carry the Selection's dnsIndex as well.
 pub fn namedTarget(allowed: []int, plan: RoutePlan, host: str, requested: int) -> int {
-    return selectPort(allowed, aliasPort(plan.hostAliases, host, requested))
+    return selectNamed(allowed, plan, host, requested).port
 }
 
 pub fn authorityTarget(allowed: []int, plan: RoutePlan, authority: str) -> int {
-    let numeric = authorityPort(authority)
-    if numeric != 0 { return selectPort(allowed, numeric) }
-    if plan.hostAliases.len() == 0 { return 0 }
-    let requested = hostnamePort(authority)
-    if requested == 0 { return 0 }
-    let colon = authority.find(":") ?? return 0
-    return namedTarget(allowed, plan, authority[0..colon], requested)
+    return selectAuthority(allowed, plan, authority).port
 }
 
 pub fn viaUpstream(plan: RoutePlan, target: int) -> bool {

@@ -1,6 +1,6 @@
 # yavo-proxy
 
-一个用普通 Yavo 模块实现的本地 HTTP/1.1 CONNECT、SOCKS5 CONNECT、显式可选普通 HTTP GET/HEAD 和 UDP ASSOCIATE 代理。它只连接**操作者在启动时明确授权的回环目标**，可按目标端口明确选择 direct 或单个受信本机 SOCKS5 上游；默认仍是 direct。旧 CLI 为 `127.0.0.1:<upstream-port>` 单目标，显式配置可授权多个端口。客户端不能选择授权表之外的目的地；显式静态名称别名可为已授权端点提供域名入口，但不会查询 DNS，也不支持监听公网。适用于调试自己电脑上的 TCP/UDP 服务。
+一个用普通 Yavo 模块实现的本地 HTTP/1.1 CONNECT、SOCKS5 CONNECT、显式可选普通 HTTP GET/HEAD 和 UDP ASSOCIATE 代理。它只连接**操作者在启动时明确授权的回环目标**，可按目标端口明确选择 direct 或单个受信本机 SOCKS5 上游；默认仍是 direct。旧 CLI 为 `127.0.0.1:<upstream-port>` 单目标，显式配置可授权多个端口。客户端不能选择授权表之外的目的地；显式静态名称别名不查询 DNS；另可选择受信本机 DNS-over-TCP 解析器，对预授权的名称确认其解析结果。不支持监听公网。适用于调试自己电脑上的 TCP/UDP 服务。
 
 本候选需要 Yavo 网络基础库提交 `bd761b564bec48729dc22a3157fea4eb7ac9fa0b`（NET07/08）或提供相同 API 的编译器；其主仓暂存分支已公开，尚待独立主仓验收。已发布的 `v0.7.0-rc.3` 不含这些接口。Linux x86-64 的项目模式已实跑；其他系统未实跑。Python 和 curl 都不是运行代理的依赖。
 
@@ -68,7 +68,7 @@ curl -qfsS --noproxy '' --socks5 127.0.0.1:18081 http://127.0.0.1:18080/probe.tx
 ./out/yavo-proxy --config proxy.json
 ```
 
-原六个字段仍全部必填；显式可选键为 `maxDispatchMs`、`udpAssociate`、`socks5Upstream` 和 `routes`。严格拒绝未知字段、重复字段（包括解码后重名）、不支持的版本、错误类型及尾随数据。规则如下：
+原六个字段仍全部必填；显式可选键为 `maxDispatchMs`、`udpAssociate`、`socks5Upstream`、`routes`、`tcpSession`、`hostAliases`、`httpForward`、`dnsResolver` 和 `dnsHosts`。严格拒绝未知字段、重复字段（包括解码后重名）、不支持的版本、错误类型及尾随数据。规则如下：
 
 - `protocol`: `http` 或 `socks5`；每个监听器仍只使用一种握手协议。
 - `listenPort`: 整数 `0..65535`；`0` 为系统分配端口。监听地址始终为 `127.0.0.1`，没有配置通配监听或其他地址的入口。
@@ -79,6 +79,7 @@ curl -qfsS --noproxy '' --socks5 127.0.0.1:18081 http://127.0.0.1:18080/probe.tx
 - `targetIp`: 必须精确为 `127.0.0.1`（JSON 字符串解码后比较）。实际目的地不能是域名、IPv6、其他 `127/8` 地址或任意外连。
 - `httpForward`（可选，仅 JSON）: 布尔值，默认 false；仅 HTTP 监听可启用 true，将受限的普通 HTTP/1.1 GET/HEAD 转为一条本地 origin 请求。CONNECT 原行为不变，详见下文。
 - `hostAliases`（可选，仅 JSON）: 已授权实际端口到明确请求 `hostname:port` 的严格映射，例如 `{"18080":"docs.test:443"}`；详见下文。
+- `dnsResolver` 与 `dnsHosts`（可选，仅 JSON，必须同时存在）: 预授权完整域名/端口后才向明确配置的本机 TCP 解析器发起有限 IN/A 查询，详见下文。
 - `targetPorts`: 1 至 16 个互不相同的整数 `1..65535`，不允许与显式监听端口冲突。所有数字采用整数拼写，不接受浮点/指数/字符串。
 - 配置文件上限 8192 字节，单次显式打开并读取至 EOF，验证 UTF-8；拒绝目录、末段软链和特殊文件。使用 `std/input` 原有文件边界，不声称固定父目录、抵抗操作者修改配置文件的原子快照。读完后即关闭文件，常驻进程不重新读取配置。
 - `--config FILE` 必须独占：不与任何旧选项合并或自动覆盖，不自动扫描工作目录或用户目录；旧 CLI 仍要求 `--upstream-port` 并保持原默认值。配置/参数错误退出 2、不启动服务，文件错误输出分类与 0 基字节位置。绑定失败仍退出 1。若系统选出的监听端口恰好与允许目标重复，则关闭监听并拒绝启动。
@@ -113,6 +114,26 @@ curl -qfsS --noproxy '' --socks5 127.0.0.1:18081 http://127.0.0.1:18080/probe.tx
 - 配置仍一次读取，运行期间不自动重载。真实 curl 可通过 `--proxy http://127.0.0.1:18081 --proxytunnel` 或 SOCKS 模式的 `--proxy socks5h://127.0.0.1:18081` 使用该已明确映射的名字；确保 `--noproxy ''`，以及本机服务和 TLS 证书正确。不能使用会自行解析域名的客户端模式来验证这个静态表。真实 HTTPS 仍由客户端至终点端到端 TLS，**不是代理原生 TLS**。
 
 `tests/host_aliases_loopback.py` 真实本机验证 16 个端点/253 字节边界、严格授权及无回退、8 FD 双路径、UDP 原合同、两个独立 DNS SAN 本机 TLS 终点，以及实际 curl HTTP CONNECT / SOCKS5 hostname 请求、证书/错误 CA/错误 SAN拒绝与未知名不拨号。不接触外部 DNS 或公网。
+
+
+### 显式受信本机 DNS-over-TCP 查询（仅 TCP 名称目标）
+
+在同一份 v1 配置中添加下面**两个**字段（示例假定操作者确实有自己的 TCP DNS 服务监听 1053，并将 `docs.test` 的 A 记录配置为 `127.0.0.1`；不是随包启动或自动查找 DNS 服务）：
+
+```json
+"dnsResolver": {"ip": "127.0.0.1", "port": 1053, "timeoutMs": 500},
+"dnsHosts": {"18080": "docs.test:443"}
+```
+
+- 必须先有 `targetIp: "127.0.0.1"` 与包含 18080 的 `targetPorts`。两字段均须存在；解析器 IP 必须严格为回环字面值，TCP 端口不得与监听、授权目标或上游冲突。`timeoutMs` 为 1..60000ms，不能延长原会话握手期限。不读取系统 DNS、hosts、搜索后缀或环境变量；未开启这两个字段时无 DNS 网络行为。
+- `dnsHosts` 与原静态 `hostAliases` 共用规范化授权和同样严格的字段解码：各最多16个（每个授权实际端口至多一个静态名、一个待解析名），任何两条完整虚拟 host:port 不能 ASCII 大小写等价。不同名称可以指向同一个已授权实际端口。客户端发来的名称只作为选择条件；实际查询的是启动时持有的匹配配置名称，转为 ASCII 小写。完整协议头、Host、类型、目标和请求体等校验均先于查询。数字/静态名称路径不查询 DNS，UDP 仍只允许数字 IPv4。无需提示或隐式解析其他名称。
+- 此为 [RFC 1035 §4.1、§4.2.2](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.2.2) 的明示受限子集：每条动态名称连接最多新建一个到固定 TCP 解析器的连接，确认实际对端；单个标准 IN/A 问题和一个 2 字节长度前缀的回复帧（最多512字节）。只接受成功且非截断、匹配事务 ID、完整问题和值、1..16 个同名 A/IN/4B 记录，无额外/权威 section；owner 必须是完整匹配名或直接指向问题名的 `C00C` 压缩指针。不遍历任意指针、不追 CNAME/别名、不支持 AAAA/EDNS/UDP/fallback/重试；不处理任意多条消息。专用 TCP 单事务 ID 为1，不是密码随机性或 DNSSEC；操作者必须信任此本机服务，防伪造/认证不是本实现的保证。
+- **当前授权结果集合只有 127.0.0.1。** 多条合法重复 A 记录可接受；任意未知或未授权地址（即使同组包含允许地址）整组失败。这样解析名称并不能扩展原数值 IP 或端口授权。DNS 连接先 Drop，再以该确认过的固定数值端点拨号（direct 或通过原明确 SOCKS5 上游），不重新解析、不回退、不缓存 TTL。此能力不是更广公网域名转发。之后需单独设计并验证显式多地址/非回环目标列表。
+- 解析器异常、EOF、畸形/超限帧、无记录、未授权结果、网络失败，在 HTTP 为502（超时504），SOCKS5 为01；拒绝前不拨目标或上游。未知名称/端口按原403/02等拒绝、不发查询。短读不续期。使用现有 TCP 期限限定连接、读写和资源寿命；不启子进程，也不声称能取消 OS 的任意 `getaddrinfo`。对端在截止后可能继续运行，本端不再保留 DNS socket。
+- TLS 仍是不解析载荷/SNI/证书的透传；客户端应使用原主机名校验证书。普通 HTTP GET/HEAD 也走同一授权和确认结果路径，其原单次请求/响应期限不变。
+
+`tests/dns_loopback.py` 使用独立本机 TCP DNS 服务器，以字节级实际请求核对问题身份，并测试恶意/不支持的回复、时限、低 FD、并发、重新解析、真实 curl HTTP CONNECT/SOCKS5h TLS 和普通 HTTP。测试不访问系统或公网 DNS。
+
 
 ### 具名本机上游（明确可选）
 
@@ -166,7 +187,7 @@ curl -qfsSI --noproxy '' --proxy http://127.0.0.1:18081 http://127.0.0.1:18080/p
 - 头上限4096字节，普通模式最多128个头字段/连接选项；所有头先完整验证，禁止折行/非法字段、重复 Host、请求 `Transfer-Encoding`、`Expect`、非零/重复/非规范 Content-Length；仅一条规范 Content-Length: 0 可接受并删除。拒绝任何 Connection 或 Proxy-Connection 对 Host/Content-Length/Transfer-Encoding/Expect 的危险提名。按 [RFC 9110 §7.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-7.6.1) 删除 hop-by-hop、Proxy-Authorization/Proxy-Authenticate，以及所有 Connection/Proxy-Connection 指定字段（不论它们的顺序），添加自身 Via 和 Connection: close。合法普通 end-to-end 字段原样保留。已读头后额外字节在拨号前400；若发送方之后加发 body/流水线请求，代理不再读取、不转送这些字节，只关闭会话。
 - 选定 numeric direct/上游完全成功后，只向 origin 写入这一条重建请求并半关闭写方向。不会建立双向通道或将其变成任意 TCP tunnel；不自动追随重定向、不会重试或改选目标。
 - 响应支持 **单个最终 HTTP/1.0 / HTTP/1.1** 文本头（至多16384字节、128个字段/连接选项），同样验证并剔除非分帧 hop-by-hop/连接提名、添加 Via/Connection: close。合法 body 以每块最多8192字节流式传递：严格单一 Content-Length（1..18个规范十进制数字，含0）或由关闭连接界定；HEAD、204、205、304 不发送 body（HEAD/304 可保留 Content-Length 元数据）。不扭曲实际响应状态/内容；已声明长度结束立即停止，超长已读尾部、重复/冲突长度、非法头、**响应 chunked、其他 Transfer-Encoding、1xx（含101协议切换）** 都是本批不支持的 framing、转发前502；普通最终响应中的 Upgrade 头按 hop-by-hop 剔除，不切换协议。此限制有意为单请求窄子集，不冒称完整 RFC HTTP 代理。连接关闭分帧须依靠受信 origin 的 EOF；其提前断线无法独立判断为截断。
-- 普通转发仅使用原 `timeoutMs` 的 worker 起始绝对期限，包括客户端头、上游、重建请求、响应和数据写入。P8 `tcpSession` 的空闲续期只对 TCP CONNECT 隧道有效。若在首个响应头输出前超时返回504/错误502；已尝试写出响应头后发生失败、短 body 或超时，只关闭，不追加伪造的第二条 HTTP 响应。无持久连接、无请求体、无代理缓存、无完整 chunk 编解码、无动态 DNS、无公网。
+- 普通转发仅使用原 `timeoutMs` 的 worker 起始绝对期限，包括客户端头、上游、重建请求、响应和数据写入。P8 `tcpSession` 的空闲续期只对 TCP CONNECT 隧道有效。若在首个响应头输出前超时返回504/错误502；已尝试写出响应头后发生失败、短 body 或超时，只关闭，不追加伪造的第二条 HTTP 响应。无持久连接、无请求体、无代理缓存、无完整 chunk 编解码、无不受限的动态 DNS、无公网。
 - 每条普通转发仍占一个原 worker，不增加额外双向 pump 线程。独立原生及 `tests/http_forward_loopback.py` 验证真正 curl 普通 GET/HEAD、direct/实际上游、本机 2MiB+123 字节精确响应、空/HEAD/HTTP1.0 close-delimited、hop 字段剔除、请求/响应分帧拒绝、延后流水线不入 origin、选定上游拒绝不回退、超时与8 FD下回收。默认 CONNECT/SOCKS5/UDP 和原长隧道回归保留。
 
 ### HTTPS 透传（不是原生 TLS）
@@ -180,7 +201,7 @@ HTTP CONNECT 和 SOCKS5 的负载本来就是不透明的二进制 TCP，因此�
 - `app/main.yv` 校验参数或读取完整配置后才用 `std/netserve` 监听：2 个处理连接的 worker、4 个等待位置。默认为 `create`，队列满时 accept 生产者最多再持有 1 个已接入等待发送的连接；显式派发年龄选项改用 `createRejecting`，不在满队列上阻塞发送。不计 OS 的监听队列。
 - `app/protocol.yv` 是不访问网络的判定器：接受 `CONNECT 127.0.0.1:<授权端口> HTTP/1.1` 或显式配置的完整名称 authority，要求恰有一个相同的 `Host`。头上限 4096 字节，含末尾 `CRLFCRLF`；ASCII 字段名、无折行、CONNECT 无请求体，拒绝 `Content-Length` 和 `Transfer-Encoding`，其他合法 CONNECT 头字段不转发。显式普通 GET/HEAD 与响应共用字段语法，遵循上述严格重建及单响应分帧限制。
 - `app/session.yv` 增量读取请求。只对获准的目标选择出站，CONNECT 在 direct 成功或 SOCKS5 上游完整接受后才回复200；普通 HTTP 仅转发经过校验的真实最终响应状态；CONNECT 终止符后的已读字节属于隧道载荷，不丢弃、不再次解释；普通 GET/HEAD 已读后缀拒绝，后续字节不读取或转送。
-- `app/socks5.yv` 实现独立 SOCKS5 握手：按长度增量读取（greeting/methods/request/address，合法字段结构最长 519 字节），不预读隧道载荷；仅 NO AUTHENTICATION (`0x00`) 与 CONNECT (`0x01`)，IPv4 目标必须精确匹配启动授权表；域名型 CONNECT 仅完整匹配显式 TCP 名称别名后选择数值端点。对已知但不支持的地址类型解析完整有界长度后拒绝，不进行 DNS 查询。两种入站协议共享 `relay.exchangeSession`；默认使用原有绝对期限转发循环，显式选择长会话策略才使用共享进展时钟。
+- `app/socks5.yv` 实现独立 SOCKS5 握手：按长度增量读取（greeting/methods/request/address，合法字段结构最长 519 字节），不预读隧道载荷；仅 NO AUTHENTICATION (`0x00`) 与 CONNECT (`0x01`)，IPv4 目标必须精确匹配启动授权表；域名型 CONNECT 仅完整匹配显式 TCP 名称别名后选择数值端点。对已知但不支持的地址类型解析完整有界长度后拒绝；仅命中显式动态名称并完成协议校验时，出站模块调用独立 `app/dns.yv` 的有界本机 TCP 查询。两种入站协议共享 `relay.exchangeSession`；默认使用原有绝对期限转发循环，显式选择长会话策略才使用共享进展时钟。
 - `app/outbound.yv` 是两个入站协议共用的 direct / SOCKS5 出站路径；配置上游预先验证，失败直接返回错误并析构流，不隐式重试。
 - `app/relay.yv` 共享逐字段精确读取和绝对期限，并建立两个方向独立的字节流，每向一块 8192 字节复用缓冲。每个活跃 CONNECT 隧道由当前 worker 和一个作用域线程处理；EOF 仅半关闭对端写方向，另一方向可继续传输。成功响应之后的传输错误不会伪装成第二条 HTTP 或 SOCKS5 响应。
 
@@ -253,7 +274,7 @@ SOCKS5 回应：协商阶段无支持的方法时 `05 ff` 后关闭；错误版�
 
 `tests/udp_loopback.py` 是可直接运行的自建标准字段 IPv4 UDP 客户端和实际回环后端，不需要外部服务器。当前支持有限的 NO AUTH + IPv4 子集，未覆盖完整 RFC 1928。
 
-回环不是身份认证：同一台机器上能连到这个监听端口的进程都可以访问授权目标。不要把它指向不应被本机其他用户访问的服务。没有 TLS 终止或原生 TLS、认证（含 SOCKS5 用户名密码）、TUN、DNS、通配地址、公共代理、完整普通 HTTP 方法/请求体/持久连接/响应 chunked、信号驱动的优雅停机；也不是 sing-box 的替代品。
+回环不是身份认证：同一台机器上能连到这个监听端口的进程都可以访问授权目标。不要把它指向不应被本机其他用户访问的服务。没有 TLS 终止或原生 TLS、认证（含 SOCKS5 用户名密码）、TUN、通用 DNS、通配地址、公共代理、完整普通 HTTP 方法/请求体/持久连接/响应 chunked、信号驱动的优雅停机；也不是 sing-box 的替代品。
 
 ## 验收
 
@@ -274,11 +295,12 @@ python3 -B tests/routes_loopback.py ./out/yavo-proxy
 python3 -B tests/sessions_loopback.py ./out/yavo-proxy
 python3 -B tests/host_aliases_loopback.py ./out/yavo-proxy
 python3 -B tests/http_forward_loopback.py ./out/yavo-proxy
+python3 -B tests/dns_loopback.py ./out/yavo-proxy
 ```
 
 这些 Python 夹具启动自己的代理与 IPv4 回环后端，所有测试数据在本机产生；若系统装有 curl，再用真实客户端跑一轮。输出 JSON 包含每个结果、双向数据摘要及 Linux 可观测的 FD 前后数。测试进程退出，不留后台服务。源码无需网络、额外注册表或编译器改动；仅依赖编译器内嵌的标准库，没有外部依赖和自创锁文件。
 
-这一阶段保留固定连接配额、旧默认阻塞策略、六个必填配置键和全部回环授权限制。新增路由回放在 8 FD 下两条 direct/chain 隧道同时活动，结束后回到 4 FD/3 线程；各模式在 10 FD 下验证上游失败、拒绝与绝对超时后同进程复用，均没有 direct fallback。可选派发年龄只约束出队，不等于主动超时；静态名称表与受控 DNS 是不同能力；后续仍需通用正常停机、受控 DNS、原生 TLS（不是当前透传）、更多协议/路由和跨平台验收。在这些边界确定前不扩大目标地址、监听地址或协议范围。
+这一阶段保留固定连接配额、旧默认阻塞策略、六个必填配置键和全部回环授权限制。新增路由回放在 8 FD 下两条 direct/chain 隧道同时活动，结束后回到 4 FD/3 线程；各模式在 10 FD 下验证上游失败、拒绝与绝对超时后同进程复用，均没有 direct fallback。可选派发年龄只约束出队，不等于主动超时；静态名称表与受控 DNS 是不同能力；后续仍需通用正常停机、显式多地址及非回环目标政策、原生 TLS（不是当前透传）、更多协议/路由和跨平台验收。在这些边界确定前不扩大目标地址、监听地址或协议范围。
 
 ## 持续集成（CI）
 

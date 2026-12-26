@@ -119,7 +119,7 @@ fn dispatchHttp(client: Stream, allowed: []int, routing: RoutePlan, head: sink V
     }
     // Never build a dial target from untrusted HTTP text. Both paths use the
     // actual authorized numeric target and fully accepted upstream handshake.
-    let tunnel = outbound.connect(allowed, routing, decision.port, end) catch e {
+    let tunnel = outbound.connect(allowed, routing, decision.port, decision.dnsIndex, end) catch e {
         reject(client, gatewayError(e), forwardEnabled)
         return
     }

@@ -16,6 +16,7 @@ pub fn selectMethod(methods: []byte) -> byte {
 pub struct Decision {
     code: byte
     port: int = 0
+    dnsIndex: int = 0
 }
 
 fn rejection(code: byte) -> Decision { return Decision{code: code} }
@@ -44,9 +45,9 @@ pub fn requestCode(head: []byte, address: []byte, allowed: []int, routing: Route
         let host = String.fromUtf8(bytes) catch _ { return rejection(8) }
         if !route.validHostname(host) { return rejection(8) }
         let requested = int(address[length + 1]) * 256 + int(address[length + 2])
-        let target = route.namedTarget(allowed, routing, host, requested)
-        if target == 0 { return rejection(2) }
-        return Decision{code: 0, port: target}
+        let target = route.selectNamed(allowed, routing, host, requested)
+        if target.port == 0 { return rejection(2) }
+        return Decision{code: 0, port: target.port, dnsIndex: target.dnsIndex}
     }
     if atyp != 1 { return rejection(8) }
     let requested = int(address[4]) * 256 + int(address[5])
@@ -162,7 +163,7 @@ pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budg
 
     // A selected upstream must fully accept the CONNECT before we reply.
     // A direct dial is never a fallback after a failed upstream handshake.
-    let tunnel = outbound.connect(allowed, routing, decision.port, end) catch _ {
+    let tunnel = outbound.connect(allowed, routing, decision.port, decision.dnsIndex, end) catch _ {
         fail(client, 1)
         return
     }

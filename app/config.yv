@@ -159,10 +159,11 @@ fn routePlan(text: str, upstream: JsonSpan, mapping: JsonSpan, listen: int,
 
 // Same finite key set and strict selector as routes: the key is the
 // already authorized actual target port, the value its optional virtual
-// host:port. One alias per numeric endpoint, at most targetLimit().
-fn hostAliases(text: str, span: JsonSpan, allowed: []int) -> Vec[HostAlias] ! ConfigError {
-    var out: Vec[HostAlias] = []
-    if span.start < 0 { return out }
+// host:port. Each kind (static or DNS) has at most targetLimit() entries.
+fn addHostAliases(text: str, span: JsonSpan, allowed: []int, dns: bool,
+    out: inout Vec[HostAlias]) -> () ! ConfigError {
+    if span.start < 0 { return }
+    let initial = out.len()
     let keys = targetKeys(allowed)
     let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
         return err(issue(e.code, span.start + e.offset))
@@ -188,10 +189,34 @@ fn hostAliases(text: str, span: JsonSpan, allowed: []int) -> Vec[HostAlias] ! Co
         let colon = value.find(":") ?? return err(issue("host-alias-authority", pos.start))
         let host = value[0..colon]
         if route.aliasPort(out, host, requested) != 0 { return err(issue("duplicate-host-alias", pos.start)) }
-        out.push(HostAlias{host: host.toString(), requestedPort: requested, targetPort: allowed[index]})
+        // At most one entry of each kind per allowed target.
+        out.push(HostAlias{host: host.toString(), requestedPort: requested, targetPort: allowed[index], dns: dns})
     }
-    if out.len() == 0 { return err(issue("no-host-aliases", span.start)) }
-    return out
+    if out.len() == initial { return err(issue("no-host-aliases", span.start)) }
+}
+
+struct DnsSpec {
+    port: int
+    timeoutMs: int
+}
+
+fn dnsSpec(text: str, span: JsonSpan, listen: int, upstream: int, allowed: []int) -> DnsSpec ! ConfigError {
+    let keys = ["ip".toString(), "port".toString(), "timeoutMs".toString()]
+    let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
+        return err(issue(e.code, span.start + e.offset))
+    }
+    for i in 0..3 {
+        if parts[i].start < 0 { return err(issue("missing-dns-key", span.start)) }
+    }
+    let ip = absoluteSpan(span, parts[0])
+    if (try stringAt(text, ip)) != "127.0.0.1" { return err(issue("dns-ip", ip.start)) }
+    let portPos = absoluteSpan(span, parts[1])
+    let port = try numberAt(text, portPos.start, portPos.end, 1, 65535)
+    if port == listen || port == upstream || route.selectPort(allowed, port) != 0 {
+        return err(issue("dns-port-conflict", portPos.start))
+    }
+    let ms = absoluteSpan(span, parts[2])
+    return DnsSpec{port: port, timeoutMs: try numberAt(text, ms.start, ms.end, 1, 60000)}
 }
 
 struct TcpSessionPolicy {
@@ -214,12 +239,13 @@ fn tcpSession(text: str, span: JsonSpan, handshakeMs: int) -> TcpSessionPolicy !
     return TcpSessionPolicy{idleMs: idleMs, maxSessionMs: maxSessionMs}
 }
 
-// The original six fields are required; dispatch, UDP, routing and TCP session policy are opt-in. No implicit configuration discovery,
-// schema fallback, host lookup, or merging with the legacy CLI.
+// The original six fields are required; optional policies never trigger
+// implicit configuration discovery, system host lookup, schema fallback,
+// or merging with the legacy CLI.
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString()]
     let slots = json.selectObjectStrict(text, keys, 2) catch e { return err(issue(e.code, e.offset)) }
     for i in 0..6 {
         if slots[i].start < 0 { return err(issue("missing-key", 0)) }
@@ -252,7 +278,7 @@ pub fn parse(text: str) -> Config ! ConfigError {
     if udp && routing.upstreamPort != 0 { return err(issue("udp-upstream-unsupported", slots[7].start)) }
     let policy = try tcpSession(text, slots[10], ms)
     if udp && policy.idleMs != 0 { return err(issue("udp-tcp-session-unsupported", slots[10].start)) }
-    routing.hostAliases = try hostAliases(text, slots[11], ports)
+    try addHostAliases(text, slots[11], ports, false, &routing.hostAliases)
     var httpForward = false
     if slots[12].start >= 0 {
         let span = slots[12]
@@ -263,6 +289,15 @@ pub fn parse(text: str) -> Config ! ConfigError {
             return err(issue("expected-bool", span.start))
         }
         if httpForward && protocol != "http" { return err(issue("http-forward-protocol", span.start)) }
+    }
+    if (slots[13].start >= 0) != (slots[14].start >= 0) {
+        return err(issue("dns-config-pair", 0))
+    }
+    if slots[13].start >= 0 {
+        let spec = try dnsSpec(text, slots[13], listen, routing.upstreamPort, ports)
+        try addHostAliases(text, slots[14], ports, true, &routing.hostAliases)
+        routing.dnsPort = spec.port
+        routing.dnsTimeoutMs = spec.timeoutMs
     }
     return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch, udpAssociate: udp, httpForward: httpForward,
         tcpIdleMs: policy.idleMs, tcpMaxSessionMs: policy.maxSessionMs, routing: routing}

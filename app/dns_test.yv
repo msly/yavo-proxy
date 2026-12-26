@@ -1,0 +1,69 @@
+use config
+use dns
+use route
+use protocol
+use socks5
+
+fn doc(extra: str) -> String {
+    return format("{\"version\":1,\"protocol\":\"http\",\"listenPort\":0,\"timeoutMs\":1000,\"targetIp\":\"127.0.0.1\",\"targetPorts\":[1234,4321]${extra}}")
+}
+
+fn rejected(extra: str, code: str) -> bool {
+    let _ = config.parse(doc(extra)) catch e { return e.code == code }
+    return false
+}
+
+fn response(q: []byte, count: int, pointer: bool) -> Vec[byte] {
+    var out: Vec[byte] = [0, 1, 129, 128, 0, 1, 0, byte(count), 0, 0, 0, 0]
+    for i in 12..q.len() { out.push(q[i]) }
+    for i in 0..count {
+        if pointer {
+            out.push(192)
+            out.push(12)
+        } else {
+            for j in 12..q.len() - 4 { out.push(q[j]) }
+        }
+        for b in [byte(0), byte(1), byte(0), byte(1), byte(0), byte(0), byte(0), byte(1), byte(0), byte(4), byte(127), byte(0), byte(0), byte(1)] { out.push(b) }
+    }
+    return out
+}
+
+fn main() {
+    let old = config.parse(doc("")) catch _ { panic("legacy") }
+    assert(old.routing.dnsPort == 0)
+    let resolver = ",\"dnsResolver\":{\"ip\":\"127.0.0.1\",\"port\":5555,\"timeoutMs\":200}"
+    let aliases = ",\"dnsHosts\":{\"1234\":\"Dns.Test:443\"}"
+    let c = config.parse(doc(format("${resolver}${aliases},\"hostAliases\":{\"1234\":\"static.test:443\"}"))) catch _ { panic("dns config") }
+    assert(c.routing.dnsPort == 5555 && c.routing.dnsTimeoutMs == 200)
+    let d = route.selectAuthority(c.targetPorts, c.routing, "DNS.TEST:443")
+    assert(d.port == 1234 && d.dnsIndex > 0)
+    assert(route.selectAuthority(c.targetPorts, c.routing, "static.test:443").dnsIndex == 0)
+    assert(route.selectAuthority(c.targetPorts, c.routing, "127.0.0.1:1234").dnsIndex == 0)
+    assert(route.selectAuthority(c.targetPorts, c.routing, "dns.test:1234").port == 0)
+    assert(protocol.checkHead("CONNECT DNS.TEST:443 HTTP/1.1\r\nHost: dns.test:443\r\n\r\n", c.targetPorts, c.routing, false).dnsIndex == d.dnsIndex)
+    assert(protocol.checkHead("GET http://dns.test:443/a HTTP/1.1\r\nHost: dns.test:443\r\n\r\n", c.targetPorts, c.routing, true).dnsIndex == d.dnsIndex)
+    let h: Vec[byte] = [5, 1, 0, 3]
+    let a: Vec[byte] = [8, 100, 110, 115, 46, 116, 101, 115, 116, 1, 187]
+    assert(socks5.requestCode(h, a, c.targetPorts, c.routing).dnsIndex == d.dnsIndex)
+    assert(rejected(resolver, "dns-config-pair"))
+    assert(rejected(aliases, "dns-config-pair"))
+    assert(rejected(format("${resolver}${aliases},\"hostAliases\":{\"4321\":\"DNS.TEST:443\"}"), "duplicate-host-alias"))
+    let q = dns.query("Dns.Test") catch _ { panic("question") }
+    let expected: Vec[byte] = [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 100, 110, 115, 4, 116, 101, 115, 116, 0, 0, 1, 0, 1]
+    assert(q.len() == expected.len())
+    for i in 0..q.len() { assert(q[i] == expected[i]) }
+    let good = response(q, 2, true)
+    assert(dns.confirmed(q, good))
+    assert(dns.confirmed(q, response(q, 2, false)))
+    for i in 0..good.len() { assert(!dns.confirmed(q, good[0..i])) }
+    var wrong = response(q, 2, true)
+    wrong[wrong.len() - 1] = 2
+    assert(!dns.confirmed(q, wrong))
+    var id = response(q, 1, true)
+    id[1] = 2
+    assert(!dns.confirmed(q, id))
+    var pointer = response(q, 1, true)
+    pointer[q.len() + 1] = byte(q.len())
+    assert(!dns.confirmed(q, pointer))
+    println("strict DNS query identity, response subset and operator selection passed")
+}

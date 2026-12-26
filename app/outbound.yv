@@ -1,6 +1,7 @@
 use std/{net, tcp}
 use route
 use relay
+use dns
 
 pub struct Tunnel {
     peer: Stream
@@ -38,9 +39,18 @@ fn handshake(peer: Stream, destination: int, end: int) -> int ! tcp.Error {
 // All paths retain the operator's target whitelist and one absolute session
 // deadline. A routed connection owns just the socket to the configured
 // trusted local proxy; any handshake failure drops it, with no direct retry.
-pub fn connect(allowed: []int, routing: RoutePlan, target: int, end: int) -> Tunnel ! tcp.Error {
+pub fn connect(allowed: []int, routing: RoutePlan, target: int, dnsIndex: int, end: int) -> Tunnel ! tcp.Error {
     let destination = route.selectPort(allowed, target)
     if destination == 0 { return err(.InvalidArgument) }
+    if dnsIndex != 0 {
+        // The selected alias is tied to this authorized destination. The
+        // DNS socket is dropped before any origin or upstream dial.
+        if dnsIndex < 1 || dnsIndex > routing.hostAliases.len() { return err(.InvalidArgument) }
+        let a: &HostAlias = &routing.hostAliases[dnsIndex - 1]
+        if !a.dns || a.targetPort != destination || route.selectPort(allowed, routing.dnsPort) != 0 ||
+            routing.dnsPort == routing.upstreamPort { return err(.InvalidArgument) }
+        try dns.confirmLoopback(a.host, routing.dnsPort, routing.dnsTimeoutMs, end)
+    }
     if !route.viaUpstream(routing, destination) {
         let peer = try net.connect(loopback(destination), try relay.remaining(end))
         return Tunnel{peer: peer}

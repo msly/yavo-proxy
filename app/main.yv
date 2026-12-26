@@ -67,7 +67,7 @@ fn serve(settings: sink Config) -> int {
         eprintln("listener port unavailable")
         return 1
     }
-    if route.selectPort(settings.targetPorts, bound) != 0 || settings.routing.upstreamPort == bound {
+    if route.selectPort(settings.targetPorts, bound) != 0 || settings.routing.upstreamPort == bound || settings.routing.dnsPort == bound {
         eprintln("upstream must not be the listener")
         return 2
     }
