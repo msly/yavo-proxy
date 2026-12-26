@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 from collections import deque
+import errno
 import hashlib
 import http.server
 import json
@@ -68,12 +69,28 @@ def listener(ip=V6, port=0):
         yield s
 
 
+PAIR_ATTEMPTS = 16
+
+
 @contextlib.contextmanager
 def pair():
-    with listener() as six:
-        p = six.getsockname()[1]
-        with listener(HOST, p) as four:
+    # An OS-assigned V6ONLY port is not reserved in the IPv4 namespace.
+    # Retry only an IPv4 bind collision while creating the two listeners,
+    # before exposing either socket to the test. No test body is retried.
+    for _ in range(PAIR_ATTEMPTS):
+        with listener() as six, socket.socket(socket.AF_INET) as four:
+            p = six.getsockname()[1]
+            try:
+                four.bind((HOST, p))
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                continue
+            four.listen(12)
+            four.settimeout(TIMEOUT)
             yield p, six, four
+            return
+    raise OSError(errno.EADDRINUSE, "could not reserve a loopback IPv4/IPv6 listener pair")
 
 
 @contextlib.contextmanager

@@ -62,6 +62,7 @@ jobs:
           YAVO="$RUNNER_TEMP/proxy-compiler/yavo"
           EVIDENCE="$RUNNER_TEMP/proxy-evidence"
           command -v curl openssl readelf
+          python3 -B tests/check_pair_fixture.py | tee "$EVIDENCE/pair-fixture.json"
           mkdir -p out
           "$YAVO" fmt --check app/*.yv 2>&1 | tee "$EVIDENCE/fmt.txt"
           "$YAVO" check --project yavo.json --entry proxy --json | tee "$EVIDENCE/check.json"
