@@ -134,19 +134,37 @@ static int receive_fd(int socket_fd,Transfer *info){
     union{struct cmsghdr align;unsigned char bytes[CMSG_SPACE(4*sizeof(int))];} c={0};
     struct msghdr msg={.msg_iov=&iov,.msg_iovlen=1,.msg_control=c.bytes,.msg_controllen=sizeof c.bytes};
     ssize_t r=recvmsg(socket_fd,&msg,MSG_CMSG_CLOEXEC);
-    int selected=-1,count=0;bool shape=true;
+    int selected=-1,count=0,records=0;bool shape=true;
     if(r>=0){
-        for(struct cmsghdr *h=CMSG_FIRSTHDR(&msg);h;h=CMSG_NXTHDR(&msg,h)){
-            if(h->cmsg_level!=SOL_SOCKET||h->cmsg_type!=SCM_RIGHTS||h->cmsg_len<CMSG_LEN(0)){shape=false;continue;}
-            size_t bytes=h->cmsg_len-CMSG_LEN(0);
-            if(bytes%sizeof(int))shape=false;
-            for(size_t i=0;i<bytes/sizeof(int);i++){
-                int fd;memcpy(&fd,CMSG_DATA(h)+i*sizeof fd,sizeof fd);
-                if(count++==0)selected=fd;else close(fd);
+        /* A bounded, aligned size_t walk: the locked musl CMSG_NXTHDR
+         * macro compares size_t with ptrdiff_t under -Wsign-compare.
+         * Do not disable warnings or trust a malformed record length. */
+        size_t offset=0,end=msg.msg_controllen;
+        if(end>sizeof c.bytes){shape=false;end=sizeof c.bytes;}
+        while(end-offset>=CMSG_LEN(0)){
+            struct cmsghdr *h=(struct cmsghdr*)(void*)(c.bytes+offset);
+            size_t length=h->cmsg_len;
+            if(length<CMSG_LEN(0)||length>end-offset){shape=false;break;}
+            records++;
+            if(h->cmsg_level!=SOL_SOCKET||h->cmsg_type!=SCM_RIGHTS)shape=false;
+            else{
+                size_t bytes=length-CMSG_LEN(0);
+                if(bytes%sizeof(int))shape=false;
+                for(size_t i=0;i<bytes/sizeof(int);i++){
+                    int fd;memcpy(&fd,CMSG_DATA(h)+i*sizeof fd,sizeof fd);
+                    if(count++==0)selected=fd;else close(fd);
+                }
             }
+            size_t step=CMSG_ALIGN(length);
+            if(step>end-offset){
+                if(length!=end-offset)shape=false;
+                offset=end;break;
+            }
+            offset+=step;
         }
+        if(offset!=end)shape=false;
     }
-    if(r!=(ssize_t)sizeof *info||!shape||count!=1||msg.msg_flags&(MSG_TRUNC|MSG_CTRUNC)){
+    if(r!=(ssize_t)sizeof *info||!shape||records!=1||count!=1||msg.msg_flags&(MSG_TRUNC|MSG_CTRUNC)){
         if(selected>=0)close(selected);
         die("exact single TUN SCM_RIGHTS packet",__LINE__);
     }
