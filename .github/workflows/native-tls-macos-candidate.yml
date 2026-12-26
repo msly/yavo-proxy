@@ -1,0 +1,103 @@
+name: macOS arm64 native TLS explicit candidate
+on:
+  push:
+    branches: [proxy-p33-macos-tls-staging]
+permissions:
+  contents: read
+env:
+  NET15_PIN: '9a479b4ff8450a5888cafc3ab5ff71cfb10e9799'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  actual-macos:
+    name: Actual macOS arm64 signed OpenSSL, native TLS and clean package replay
+    runs-on: macos-15
+    timeout-minutes: 105
+    steps:
+      - name: Checkout exact isolated candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Checkout exact NET15 compiler source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: msly/yavo
+          ref: ${{ env.NET15_PIN }}
+          path: .ci-yavo
+          persist-credentials: false
+      - name: Verify actual host, fixed source and independently signed OpenSSL
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C .ci-yavo rev-parse HEAD)" = "$NET15_PIN"
+          command -v python3 gpg perl make curl openssl otool
+          openssl version
+          python3 -B -c 'import ssl; assert ssl.HAS_TLSv1_3; print(ssl.OPENSSL_VERSION)'
+          export YAVO_HOME="$RUNNER_TEMP/p33-macos-yavo"
+          mkdir -m700 "$YAVO_HOME" "$RUNNER_TEMP/p33-macos-source"
+          python3 -B .ci-yavo/tools/seed/seed.py check
+          python3 -B .ci-yavo/tools/seed/seed.py install-zig
+          zig="$YAVO_HOME/toolchains/zig-aarch64-macos-0.17.1/zig"
+          printf '%s  %s\n' bb6397b497438ce9e9d0d668fbfb42e777082f2b0af87ab06dec5ec928e19df5 "$zig" |shasum -a 256 -c -
+          D="$RUNNER_TEMP/p33-macos-source"
+          source=https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+          curl -qfsSL --proto '=https' --proto-redir '=https' --max-filesize 60000000 "$source" -o "$D/source.tar.gz"
+          curl -qfsSL --proto '=https' --proto-redir '=https' --max-filesize 65536 "$source.asc" -o "$D/source.asc"
+          curl -qfsSL --proto '=https' --proto-redir '=https' --max-filesize 2097152 https://openssl-library.org/source/pubkeys.asc -o "$D/pubkeys.asc"
+          printf '%s  %s\n' 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 "$D/source.tar.gz" |shasum -a 256 -c -
+          python3 -B tests/portable_gpg_status.py
+          python3 -B tests/native_tls_target_probe.py
+          python3 -B tools/build-native-tls-candidate.py --phase deps --platform macos-arm64 \
+            --compiler-source .ci-yavo --zig "$zig" --source "$D/source.tar.gz" \
+            --signature "$D/source.asc" --keys "$D/pubkeys.asc" --work "$RUNNER_TEMP/p33-macos-deps"
+      - name: Native fixed-point compiler and actual native macOS product
+        shell: bash
+        run: |
+          set -euo pipefail
+          export YAVO_HOME="$RUNNER_TEMP/p33-macos-yavo"
+          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/p33-macos-seed-global"
+          export ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/p33-macos-seed-local"
+          mkdir -m700 "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" "$RUNNER_TEMP/p33-macos-seed-work"
+          zig="$YAVO_HOME/toolchains/zig-aarch64-macos-0.17.1/zig"
+          python3 -B .ci-yavo/tools/seed/seed.py build --require-current --output "$RUNNER_TEMP/p33-macos-compiler" --work "$RUNNER_TEMP/p33-macos-seed-work"
+          # Independent certificate generator from the verified runner PATH,
+          # not an OpenSSL library input to the application.
+          fixture="$(command -v openssl)"
+          test -f "$fixture"
+          python3 -B tools/build-native-tls-candidate.py --phase native --platform macos-arm64 \
+            --compiler-source .ci-yavo --zig "$zig" --deps "$RUNNER_TEMP/p33-macos-deps/deps" \
+            --compiler "$RUNNER_TEMP/p33-macos-compiler/yavo" --fixture-openssl "$fixture" \
+            --work "$RUNNER_TEMP/p33-macos-native"
+      - name: Package only same actually tested ordinary and TLS native release
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: p33-macos-native-tls-${{ github.sha }}
+          path: ${{ runner.temp }}/p33-macos-native/package/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve exact native dependency archives and notices
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: p33-macos-signed-dependencies-${{ github.sha }}
+          path: ${{ runner.temp }}/p33-macos-deps/deps/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve raw dependency signature, compiler, protocol and package receipts including failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: p33-macos-native-tls-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/p33-macos-deps/evidence/
+            ${{ runner.temp }}/p33-macos-deps/*.stdout
+            ${{ runner.temp }}/p33-macos-deps/*.stderr
+            ${{ runner.temp }}/p33-macos-deps/deps/DEPENDENCIES.json
+            ${{ runner.temp }}/p33-macos-compiler/receipt.json
+            ${{ runner.temp }}/p33-macos-native/evidence/
+            ${{ runner.temp }}/p33-macos-native/binaries/tls-product.c
+          if-no-files-found: warn
+          retention-days: 14
