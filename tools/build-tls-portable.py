@@ -34,6 +34,26 @@ def run(argv,cwd,env,root,name,timeout=600):
     with (root/(name+".stdout")).open("wb") as out,(root/(name+".stderr")).open("wb") as err:
         r=subprocess.run([str(x) for x in argv],cwd=cwd,env=env,stdout=out,stderr=err,timeout=timeout)
     require(r.returncode==0,f"{name} failed ({r.returncode}); raw stderr retained")
+def parse_gpg_status(raw, primary):
+    # NOTATION_DATA can legitimately include arbitrary binary octets.
+    # Inspect exact machine-record prefixes as bytes and decode ONLY the
+    # mandatory ASCII VALIDSIG record. Never reinterpret notation text.
+    prefix=b"[GNUPG:] "
+    refused={b"BADSIG",b"ERRSIG",b"NO_PUBKEY",b"EXPSIG",b"EXPKEYSIG",b"REVKEYSIG",
+             b"KEYEXPIRED",b"SIGEXPIRED",b"KEYREVOKED",b"NODATA",b"BADARMOR",b"FAILURE",b"ERROR"}
+    records=[]
+    for line in raw.split(b"\n"):
+        if not line.startswith(prefix):continue
+        field=line[len(prefix):].split(b" ",1)[0]
+        require(field not in refused,"GPG rejected/expired/revoked signature: "+repr(field))
+        if field==b"VALIDSIG":records.append(line.decode("ascii").split())
+    require(len(records)==1,"exactly one valid GPG signature required")
+    fields=records[0]
+    require(len(fields) in (11,12) and re.fullmatch(r"[0-9A-F]{40}",fields[2]) and
+            (fields[2]==primary or (len(fields)==12 and fields[-1]==primary)),
+            "source does not have the authorized official signature")
+    return fields
+
 def verify_signature(a,env):
     home=a.work/"gnupg";home.mkdir(mode=0o700)
     gpg=["gpg","--homedir",home,"--batch","--no-auto-key-retrieve","--no-auto-check-trustdb"]
@@ -42,13 +62,9 @@ def verify_signature(a,env):
     fingerprints=[x.split(":")[9] for x in (a.work/"key-fingerprint.stdout").read_text().splitlines() if x.startswith("fpr:")]
     require(fingerprints and fingerprints[0]==LOCK["primary_signing_fingerprint"],"official primary fingerprint mismatch")
     run([*gpg,"--status-fd","1","--verify",file(a.signature),file(a.source)],a.work,env,a.work,"source-signature")
-    status=(a.work/"source-signature.stdout").read_text().splitlines()
-    records=[x.split() for x in status if x.startswith("[GNUPG:] VALIDSIG ")]
-    require(len(records)==1 and (records[0][2]==LOCK["primary_signing_fingerprint"] or records[0][-1]==LOCK["primary_signing_fingerprint"])
-            and not any(x.startswith(("[GNUPG:] BADSIG ","[GNUPG:] ERRSIG ","[GNUPG:] NO_PUBKEY ")) for x in status),
-            "source does not have the authorized official signature")
+    record=parse_gpg_status((a.work/"source-signature.stdout").read_bytes(),LOCK["primary_signing_fingerprint"])
     return {"source_sha256":sha(a.source),"signature_sha256":sha(a.signature),"keys_sha256":sha(a.keys),
-            "primary_signing_fingerprint":LOCK["primary_signing_fingerprint"],"validsig":records[0]}
+            "primary_signing_fingerprint":LOCK["primary_signing_fingerprint"],"validsig":record}
 def extract(a):
     name="openssl-"+LOCK["openssl_version"]
     total=0;seen=set()

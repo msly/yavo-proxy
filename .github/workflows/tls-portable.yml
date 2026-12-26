@@ -50,6 +50,7 @@ jobs:
       - name: Obtain exact official source, signature and primary key (no binary download)
         run: |
           set -euo pipefail
+          python3 -B tests/portable_gpg_status.py
           D="$RUNNER_TEMP/tls-openssl-source"
           mkdir -m700 "$D"
           url=https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
