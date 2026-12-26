@@ -1,0 +1,55 @@
+name: Native ordinary proxy Windows and macOS
+on:
+  push:
+    branches: [proxy-p32-native-platform-staging]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-ordinary:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: windows-x86_64
+            python: python
+          - runner: macos-15
+            platform: macos-arm64
+            python: python3
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 105
+    steps:
+      - name: Preserve committed source bytes on ephemeral runner
+        run: git config --global core.autocrlf false
+      - name: Check out exact proxy candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out the same public compiler used by ordinary Linux
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: msly/yavo
+          ref: bd761b564bec48729dc22a3157fea4eb7ac9fa0b
+          path: .ci-yavo
+          persist-credentials: false
+      - name: Actual native seed, 19 file-mode tests, Debug and Release native network cases, clean package replay
+        run: ${{ matrix.python }} -B tools/native-platform-ci.py --platform ${{ matrix.platform }} --compiler-source .ci-yavo --work '${{ runner.temp }}/proxy-native-${{ matrix.platform }}'
+      - name: Upload actual tested ordinary native package
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: proxy-native-${{ matrix.platform }}-${{ github.sha }}
+          path: ${{ runner.temp }}/proxy-native-${{ matrix.platform }}/package/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve exact native steps and raw test receipts including failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: proxy-native-evidence-${{ matrix.platform }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/proxy-native-${{ matrix.platform }}/evidence/
+            ${{ runner.temp }}/proxy-native-${{ matrix.platform }}/compiler/receipt.json
+          if-no-files-found: warn
+          retention-days: 14
