@@ -39,6 +39,20 @@ def sha_bytes(data):return hashlib.sha256(data).hexdigest()
 def case_hash(cases):return sha_bytes(json.dumps(cases,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode())
 def git(path,*args):return subprocess.check_output(['git','-C',str(path),*args],text=True).strip()
 def write_json(path,obj):path.write_text(json.dumps(obj,sort_keys=True,indent=2)+'\n',encoding='utf-8')
+def cache_shape(roots):
+    # Owned explicit Zig cache trees only; byte sums are logical regular-file
+    # sizes, not allocated disk usage or a causal explanation of build time.
+    state={}
+    for root in roots:
+        files=dirs=links=size=0
+        for here,sub,names in os.walk(root,followlinks=False):
+            dirs+=len(sub)
+            for n in names:
+                st=(Path(here)/n).stat(follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode):files+=1;size+=st.st_size
+                elif stat.S_ISLNK(st.st_mode):links+=1
+        state[root.name]=dict(regular_files=files,directories=dirs,symlinks=links,logical_bytes=size)
+    return state
 
 class Runner:
     def __init__(self,evidence,env):self.evidence=evidence;self.env=env;self.records=[]
@@ -170,6 +184,7 @@ def main(a):
     env={**os.environ,'YAVO_HOME':str(home),'ZIG_GLOBAL_CACHE_DIR':str(global_cache),'ZIG_LOCAL_CACHE_DIR':str(local_cache),
          'YAVO_CACHE_DIR':'','PYTHONUTF8':'1','PYTHONDONTWRITEBYTECODE':'1','TMPDIR':str(tmp),'TEMP':str(tmp),'TMP':str(tmp)}
     run=Runner(evidence,env);write_json(evidence/'host.json',dict(system=platform.system(),machine=platform.machine(),platform=platform.platform(),python=sys.version,app=app,compiler=PIN,compiler_tree=TREE,zig_lock_sha256=sha(a.compiler_source/'compiler/toolchain.lock')))
+    caches=[global_cache,local_cache];cache_states={'before_seed':cache_shape(caches)};write_json(evidence/'cache-state.json',cache_states)
     seed=a.compiler_source/'tools/seed/seed.py';out=a.work/'compiler';run.run('seed-check',[sys.executable,'-B',seed,'check'],cwd=a.compiler_source,timeout=300)
     run.run('seed-build',[sys.executable,'-B',seed,'build','--require-current','--output',out],cwd=a.compiler_source,timeout=3600)
     sr=json.loads((out/'receipt.json').read_text(encoding='utf-8'));shutil.copyfile(out/'receipt.json',evidence/'seed-receipt.json')
@@ -182,11 +197,16 @@ def main(a):
     check=json.loads(run.run('ordinary-check',[compiler,'check','app/main.yv','--json']))
     require(check['schema']=='yavo-diagnostics/p0' and check['diagnostics']==[],'ordinary front-end diagnostics')
     mf=json.loads((ROOT/'yavo.json').read_text());require(mf['appRoot']=='app' and mf['deps']==[] and sorted(x['path'] for x in mf['tests'])==TESTS,'native test inventory differs')
+    # The real ordinary Debug product is the first cold C build. The native
+    # test worker inherits the same explicit Zig caches; retain its original
+    # 120s compile/run bound and do not retry any case.
+    cache_states['before_first_ordinary_debug']=cache_shape(caches);write_json(evidence/'cache-state.json',cache_states)
+    b=a.work/'binaries';b.mkdir();debug=b/('proxy-debug'+settings['exe']);release=b/('yavo-proxy'+settings['exe'])
+    run.run('ordinary-debug-build',[compiler,'build','app/main.yv','-o',debug],timeout=600)
+    cache_states['after_first_ordinary_debug']=cache_shape(caches);write_json(evidence/'cache-state.json',cache_states)
     raw=run.run('native-tests',[compiler,'test','--json','--timeout-ms','120000','--',*TESTS],cwd=ROOT/'app',timeout=3000)
     rows=[json.loads(line) for line in raw.splitlines()];cases=rows[:-1];summary=rows[-1]
     require(len(cases)==19 and sorted(r['path'] for r in cases)==TESTS and all(r['event']=='case' and r['status']=='pass' and r['stage']=='run' and not r['out_truncated'] and not r['err_truncated'] and r['code']==0 for r in cases) and summary['event']=='summary' and summary['total']==summary['passed']==19 and summary['failed']==0,'19 native test gate')
-    b=a.work/'binaries';b.mkdir();debug=b/('proxy-debug'+settings['exe']);release=b/('yavo-proxy'+settings['exe'])
-    run.run('ordinary-debug-build',[compiler,'build','app/main.yv','-o',debug],timeout=600)
     # Explicit same-host architecture/OS target avoids distributing an
     # accidental highly-tuned runner CPU. Actual local execution is mandatory.
     run.run('ordinary-release-build',[compiler,'build','app/main.yv','--target',settings['target'],'--release','-o',release],timeout=600)
