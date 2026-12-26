@@ -2,7 +2,7 @@ name: Proxy Linux CI
 
 on:
   push:
-    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p25-portable-staging, proxy-p28-udp-external-staging]
+    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p25-portable-staging, proxy-p28-udp-external-staging, proxy-p29-product-staging]
   pull_request:
     branches: [main]
 
@@ -112,6 +112,45 @@ jobs:
             python3 -B -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["status"]=="passed" and r["checks"]==4 and r["binary_sha256"]==open(sys.argv[2]).read().strip() and r["namespace"]["only_interface"]=="lo" and r["namespace"]["no_default_route"] and r["namespace"]["namespace_different_from_parent"]' "$E/rule-netns.json" "$E/tested-release-sha256.txt"
             echo "Independent documentation-address namespace: 4 checks passed (not an external network)" >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Dedicated TUN ingress policy and actual TCP relay (Debug and Release)
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/proxy-evidence"
+          python3 -B tests/tun_ingress_loopback.py out/yavo-proxy | tee "$E/debug-tun-ingress.json"
+          python3 -B tests/tun_ingress_loopback.py out/yavo-proxy-release | tee "$E/release-tun-ingress.json"
+          python3 -B -c 'import json,sys; d,r=[json.load(open(p)) for p in sys.argv[1:]]; assert d["status"]==r["status"]=="passed" and d["cases"]==r["cases"] and d["checks"]==r["checks"]==10' "$E/debug-tun-ingress.json" "$E/release-tun-ingress.json"
+      - name: Build static Linux launcher and independent actual-launcher witnesses
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/proxy-evidence"
+          B="$RUNNER_TEMP/tun-launcher"
+          mkdir -m700 "$B" "$B/launcher"
+          for item in launcher tun_launcher_tcp_witness tun_launcher_udp_witness; do
+            case "$item" in
+              launcher) source=native/tun/launcher.c; name=yavo-proxy-tun-launch;;
+              *) source=tests/"$item".c; name="$item";;
+            esac
+            "$PROXY_ZIG" cc -target x86_64-linux-musl -std=c17 -Wall -Wextra -Werror -O2 -s -static "$source" -o "$B/launcher/$name" > "$E/$item-build.stdout" 2> "$E/$item-build.stderr"
+            readelf -h -l -d "$B/launcher/$name" > "$B/launcher/$name.elf.txt"
+            grep -q 'Advanced Micro Devices X86-64' "$B/launcher/$name.elf.txt"
+            if grep -Eq 'INTERP|\(NEEDED\)' "$B/launcher/$name.elf.txt"; then exit 1; fi
+          done
+          "$B/launcher/yavo-proxy-tun-launch" --help > "$E/launcher-help.txt"
+          set +e
+          "$B/launcher/yavo-proxy-tun-launch" --tun-fd3 --config missing.json --tcp-only 3</dev/null > "$E/launcher-nontun.stdout" 2> "$E/launcher-nontun.stderr"
+          result=$?
+          set -e
+          test "$result" = 2 && test ! -s "$E/launcher-nontun.stdout"
+          grep -Fq 'proven in a different network namespace' "$E/launcher-nontun.stderr"
+          cp native/tun/launcher.c tests/tun_launcher_checks.h tests/tun_launcher_tcp_witness.c tests/tun_launcher_udp_witness.c tests/tun_fd_witness.c tests/tun_tcp_witness.c tests/tun_udp_external_witness.c tests/run_tun_tcp_witness.sh tests/run_tun_udp_external_witness.sh "$B/launcher/"
+          cp "$(dirname "$PROXY_ZIG")/LICENSE" "$B/launcher/LICENSE-ZIG.txt"
+          cp "$(dirname "$PROXY_ZIG")/lib/libc/musl/COPYRIGHT" "$B/launcher/COPYRIGHT-MUSL.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$B/launcher/application-commit.txt"
+          (cd "$B/launcher"; sha256sum * > SHA256SUMS)
+          name="tun-launcher-linux-x86_64-${GITHUB_SHA:0:12}.tar.gz"
+          tar -czf "$B/$name" -C "$B" launcher
+          (cd "$B"; sha256sum "$name" > SHA256SUMS)
+          cat "$B/SHA256SUMS"
       - name: Verify required test inventory and binary identity
         run: |
           set -euo pipefail
@@ -183,6 +222,16 @@ jobs:
           path: |
             ${{ runner.temp }}/tun-udp-witness/*.tar.gz
             ${{ runner.temp }}/tun-udp-witness/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload exact launcher and its native witness (independent gate still required)
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tun-launcher-candidate-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/tun-launcher/*.tar.gz
+            ${{ runner.temp }}/tun-launcher/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
       - name: Preserve build and test receipts

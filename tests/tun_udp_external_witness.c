@@ -189,7 +189,10 @@ static void start_helper(const char *exe,uint16_t p){
         char *const args[]={(char*)exe,"--tun-fd3",number,NULL};char *const env[]={"PATH=/usr/bin:/bin","LANG=C.UTF-8",NULL};execve(exe,args,env);_exit(127);}
     MUST(close(owned_fd)==0);owned_fd=-1;
 }
-int main(int argc,char **argv){
+#ifndef TUN_DATA_WITNESS_ENTRY
+#define TUN_DATA_WITNESS_ENTRY main
+#endif
+int TUN_DATA_WITNESS_ENTRY(int argc,char **argv){
     MUST(argc==6);MUST(!strcmp(argv[5],"4")||!strcmp(argv[5],"6"));af=!strcmp(argv[5],"4")?AF_INET:AF_INET6;
     ok=af==AF_INET?TARGET4:TARGET6;denied=af==AF_INET?DENIED4:DENIED6;egress=af==AF_INET?EGRESS4:EGRESS6;missing=af==AF_INET?MISSING4:MISSING6;source=af==AF_INET?SRC:SOURCE6;
     char outer[64],user[64],parent[64];ns_link("net",getpid(),outer);ns_link("user",getpid(),user);ns_link("net",getppid(),parent);

@@ -10,6 +10,17 @@ fn run() -> int {
     let argv = os.args()
     let usage = "usage: yavo-proxy --upstream-port N [--listen-port N] [--timeout-ms N] [--protocol http|socks5] [--max-dispatch-ms N] [--udp-associate]\n       yavo-proxy --config FILE\n"
     if args.isHelp(argv) { return args.writeHelp(usage) }
+    if argv.len() >= 2 && argv[1] == "--tun-ingress" {
+        if argv.len() != 4 || argv[2].len() == 0 || argv[2].startsWith("-") || (argv[3] != "--tcp-only" && argv[3] != "--udp") {
+            eprintln("usage: yavo-proxy --tun-ingress FILE --tcp-only|--udp")
+            return 2
+        }
+        let settings = config.load(argv[2]) catch e {
+            eprintln(format("config: ${e.code} at byte ${e.offset}"))
+            return 2
+        }
+        return serveTunIngress(settings, argv[3] == "--udp")
+    }
     if argv.len() >= 2 && argv[1] == "--config" {
         if argv.len() != 3 || argv[2].len() == 0 || argv[2].startsWith("-") { return args.badUsage(usage) }
         let settings = config.load(argv[2]) catch e {
@@ -55,6 +66,17 @@ fn run() -> int {
     let targets: Vec[int] = [backend]
     let routing = route.legacyPlan(targets)
     return serve(Config{targetPorts: targets, listenPort: listen, timeoutMs: deadline, socks: mode == 1, maxDispatchMs: dispatch, udpAssociate: udp, routing: routing, credentials: auth.disabled()})
+}
+
+// The very same parsed configuration is used for the actual listener.
+fn serveTunIngress(settings: sink Config, udp: bool) -> int {
+    if !settings.socks || settings.listenV6 || settings.inbounds.len() != 0 ||
+        auth.enabled(settings.credentials) || settings.httpForward || settings.udpAssociate != udp ||
+        (udp && (settings.routing.udpExternalSource.len() == 0 || settings.routing.udpTargets.len() == 0)) {
+        eprintln("TUN ingress requires a single IPv4 loopback SOCKS5 listener, no ingress auth, and matching explicit UDP policy")
+        return 2
+    }
+    return serve(settings)
 }
 
 fn serve(settings: sink Config) -> int {

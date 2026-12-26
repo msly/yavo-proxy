@@ -216,7 +216,10 @@ static void start_helper(const char *exe,uint16_t port){
     }
     MUST(close(owned_fd)==0);owned_fd=-1;
 }
-int main(int argc,char **argv){
+#ifndef TUN_DATA_WITNESS_ENTRY
+#define TUN_DATA_WITNESS_ENTRY main
+#endif
+int TUN_DATA_WITNESS_ENTRY(int argc,char **argv){
     MUST(argc==5); /* absolute helper and proxy supplied by verified wrapper */
     char outer[64],user[64],parent[64];ns_link("net",getpid(),outer);ns_link("user",getpid(),user);ns_link("net",getppid(),parent);
     MUST(strcmp(outer,argv[1])&&strcmp(user,argv[2])&&!strcmp(outer,parent)&&geteuid()==0);
