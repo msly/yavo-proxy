@@ -70,7 +70,7 @@ def main(a):
     emitter=a.work/"compiler/native-test-emitter"
     args=[emitter,"native-build","app/main_tls.yv","-o","unused-test-output","--resource","yavo_native_proxy_tls",
           "--object","tls.o"]
-    for name in LOCK["archives"]:args.extend(["--object",name])
+    for name in builder.ARCHIVE_ORDER:args.extend(["--object",name])
     generated=a.work/"tls-product.c"
     with generated.open("wb") as out,(a.work/"emitter.stderr").open("wb") as err:
         p=subprocess.run([str(x) for x in args],cwd=a.build,env=env,stdout=out,stderr=err,timeout=60)
@@ -82,7 +82,7 @@ def main(a):
     args=[a.cc,"-std=c17","-fno-strict-aliasing","-DYV_ALLOC_CHECK","-O1","-g",
           "-fsanitize=address,undefined","-fno-omit-frame-pointer","-fno-pie","-no-pie",
           "-I",a.compiler_source/"compiler/runtime","-isystem",a.include,"-isystem",a.arch_include,
-          generated,a.build/"tls_client.c",*[a.build/name for name in LOCK["archives"]],
+          generated,a.build/"tls_client.c",*[a.build/name for name in builder.ARCHIVE_ORDER],
           "-o",a.work/"proxy-tls-san","-pthread","-lm"]
     builder.run(args,a.work,env,"sanitize-build",a.work)
     result={"status":"built","scope":"independent actual generated C + shim ASan/UBSan; precompiled foreign libraries not instrumented",

@@ -14,6 +14,9 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 LOCK_PATH = ROOT / "native/tls-lock.json"
 LOCK = json.loads(LOCK_PATH.read_text())
+# Static archive dependency order, not JSON object insertion order (GNU ld
+# resolves each archive left to right, including the independent sanitizer link).
+ARCHIVE_ORDER = ("libssl.a","libcrypto.a","libz.a","libzstd.a")
 
 
 def require(condition, message):
@@ -111,7 +114,7 @@ def validate_recorded_lock(lock):
             "wrong dependency profile")
     require(all(lock[k]==LOCK[k] for k in ("yavo_commit","yavo_tree","zig_version","zig_sha256")),
             "recorded compiler/tool identity mismatch")
-    require(set(lock["archives"])==set(LOCK["archives"]) and
+    require(set(lock["archives"])==set(ARCHIVE_ORDER)==set(LOCK["archives"]) and
             set(lock["dependency_metadata"])==set(LOCK["dependency_metadata"]) and
             set(lock["package_notices_sha256"])==set(LOCK["package_notices_sha256"]) and
             set(lock["common_licenses_sha256"])==set(LOCK["common_licenses_sha256"]),
@@ -188,7 +191,8 @@ def main(a):
          "-isystem",a.arch_include],a.work,env,"shim",a.work)
     args=[a.compiler,"native-build","app/main_tls.yv","-o","yavo-proxy-tls",
           "--resource","yavo_native_proxy_tls","--object","tls.o"]
-    for name in lock["archives"]:
+    require(set(lock["archives"])==set(ARCHIVE_ORDER),"wrong archive inventory")
+    for name in ARCHIVE_ORDER:
         args.extend(["--object",name])
     run(args,a.work,env,"native-build",a.work)
     out=a.work/"yavo-proxy-tls"
