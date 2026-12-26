@@ -59,6 +59,9 @@ system service, no firewall modifications, no untrusted code execution.
 ## Reproduce from source
 
 Use the publicly pinned Yavo compiler and Zig toolchain in `BUILD-INFO.json`.
+The native validation compiler includes the verified correction for Windows
+Winsock ANSI address conversion symbol lookup; the Linux product remains
+independently pinned and unchanged.
 Windows/macOS explicitly do not support Yavo's Linux-only `--project`
 manifest mode yet; the gate validates that it fails closed, then uses the
 normal *explicit* file-based commands. From the source checkout:

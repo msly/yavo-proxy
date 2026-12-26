@@ -26,11 +26,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Check out the same public compiler used by ordinary Linux
+      - name: Check out exact corrected native compiler candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: msly/yavo
-          ref: bd761b564bec48729dc22a3157fea4eb7ac9fa0b
+          ref: 143e21a8631a1fb69e1b020aa55ac1a014a920b3
           path: .ci-yavo
           persist-credentials: false
       - name: Actual native seed, 19 file-mode tests, Debug and Release native network cases, clean package replay
