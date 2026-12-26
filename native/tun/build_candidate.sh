@@ -64,7 +64,7 @@ for rel,(repo,commit) in pins.items():
 (p/"SOURCE-MANIFEST.json").write_text(json.dumps({"upstream_version":"2.21.0","repositories":repos,"files":sorted(records,key=lambda x:x["path"]),"license_files":sorted(licenses)},indent=2,sort_keys=True)+"\n")
 PY
 if test "$mode" = udp-source-candidate; then
-  python3 -B native/tun/patch_udp_source.py "$H" "$P"
+  python3 -B native/tun/patch_udp_source.py "$H" "$P" > "$E/patch.stdout" 2> "$E/patch.stderr"
   cp "$P/UPSTREAM-UDP-PATCH.diff" "$P/UPSTREAM-UDP-PATCH.json" "$E/"
 fi
 # The actual upstream static target, with a locked baseline compiler for

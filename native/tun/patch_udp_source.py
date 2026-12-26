@@ -13,13 +13,14 @@ from pathlib import Path
 root,out=map(Path,sys.argv[1:])
 pins={
  "src/core/src/hev-socks5-client-udp.c":"f28a2c385cd1e9d450aef4d9ac181745877f037828ffb065a0622c39705356d1",
- "src/core/src/hev-socks5-client.c":"ae82ff2da0384b4d9bef051cce9b227eb8950ee88d6d6e22e677ff5afc47d5c",
+ "src/core/src/hev-socks5-client.c":"ae82ff2da0384b4d9bef051cce9b227eb8950ee88d6d6ee22e677ff5afc47d5c",
  "src/core/src/hev-socks5-udp.c":"67413d673eeccc6894620464f333778ad52fd35bea78a1cbfba130d003115009",
  "src/hev-socks5-session-udp.c":"7b078da94a62d99744f11156301b7a2b18bc84e40c65a0d3b8f13c128a2b51f2",
 }
 def sha(data):return hashlib.sha256(data).hexdigest()
 original={p:(root/p).read_bytes() for p in pins}
-assert all(sha(original[p])==digest for p,digest in pins.items())
+for p,digest in pins.items():
+    assert len(digest)==64 and sha(original[p])==digest,(p,digest,sha(original[p]))
 changed={p:v.decode("utf-8") for p,v in original.items()}
 def edit(p,old,new):
     assert changed[p].count(old)==1,(p,old)
