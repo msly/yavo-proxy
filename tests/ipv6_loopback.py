@@ -73,7 +73,7 @@ PAIR_ATTEMPTS = 16
 
 
 @contextlib.contextmanager
-def pair():
+def pair(*, listen4=True):
     # An OS-assigned V6ONLY port is not reserved in the IPv4 namespace.
     # Retry only an IPv4 bind collision while creating the two listeners,
     # before exposing either socket to the test. No test body is retried.
@@ -86,7 +86,8 @@ def pair():
                 if error.errno != errno.EADDRINUSE:
                     raise
                 continue
-            four.listen(12)
+            if listen4:
+                four.listen(12)
             four.settimeout(TIMEOUT)
             yield p, six, four
             return
@@ -277,19 +278,21 @@ def identity(exe):
 
 def ipv6_ingress(exe):
     for mode in ("http","socks5"):
-        with pair() as (p,six,four):
-            doc=plan(mode,[(V6,p),(HOST,p)],listen6=True)
+        with pair() as (p,six,four), pair(listen4=False) as (port,reserved6,reserved4):
+            # Reserve the same number in both namespaces before choosing an
+            # explicit proxy port. IPv4 stays bound but does not listen.
+            # A V6ONLY ingress must coexist with that reservation and cannot
+            # accept IPv4. No post-start ephemeral cross-family bind race.
+            reserved6.close()
+            doc=plan(mode,[(V6,p),(HOST,p)],listen=port,listen6=True)
             with proxy(exe,doc) as (front,proc):
-                assert front[0]==V6
-                # A successful same-port IPv4 bind proves the IPv6 listener
-                # did not also bind IPv4. No second listening service.
-                with socket.socket() as v4:
-                    v4.bind((HOST,front[1]))
-                    with socket.socket() as check:
-                        check.settimeout(1)
-                        assert check.connect_ex((HOST,front[1]))!=0
-                    exchange(front,mode,six,b"v6-ingress-to-v6")
-                    exchange(front,mode,four,b"v6-ingress-to-v4")
+                assert front==(V6,port)
+                assert reserved4.getsockname()==(HOST,port)
+                with socket.socket() as check:
+                    check.settimeout(1)
+                    assert check.connect_ex((HOST,front[1]))!=0
+                exchange(front,mode,six,b"v6-ingress-to-v6")
+                exchange(front,mode,four,b"v6-ingress-to-v4")
                 wait_shape(proc,4,3)
         with listener(HOST) as four:
             p=four.getsockname()[1]

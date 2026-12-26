@@ -121,8 +121,31 @@ def other_bind_error_control():
     cases.append("non-EADDRINUSE bind error propagates with immediate cleanup")
 
 
+def nonlistening_reservation_control():
+    # Releasing only IPv6 enables the product to bind that exact port while
+    # the independent IPv4 reservation stays bound but never listens.
+    with fixture.pair(listen4=False) as (port, six, four):
+        six.close()
+        assert four.getsockname() == (fixture.HOST, port)
+        with real_socket(socket.AF_INET) as client:
+            client.settimeout(fixture.TIMEOUT)
+            assert client.connect_ex((fixture.HOST, port)) != 0
+        with fixture.listener(fixture.V6, port) as replacement:
+            with real_socket(socket.AF_INET6) as client:
+                client.settimeout(fixture.TIMEOUT)
+                client.connect((fixture.V6, port))
+                with replacement.accept()[0] as peer:
+                    peer.settimeout(fixture.TIMEOUT)
+                    client.sendall(b"ok")
+                    assert fixture.exact(peer, 2) == b"ok"
+        assert_closed([six, replacement])
+    assert_closed([four])
+    cases.append("reserved non-listening IPv4 socket coexists with explicit replacement V6ONLY listener, then releases")
+
+
 if __name__ == "__main__":
     collision_controls()
     body_error_control()
     other_bind_error_control()
+    nonlistening_reservation_control()
     print(json.dumps({"status": "passed", "checks": len(cases), "cases": cases}, sort_keys=True))
