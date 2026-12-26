@@ -1,0 +1,112 @@
+name: Linux namespace witness (standalone fixture)
+on:
+  push:
+    branches: [proxy-p25-nonloopback-staging]
+permissions:
+  contents: read
+env:
+  TOOLCHAIN_SOURCE: 'bd761b564bec48729dc22a3157fea4eb7ac9fa0b'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out test-only candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out exact locked toolchain installer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: msly/yavo
+          ref: ${{ env.TOOLCHAIN_SOURCE }}
+          path: .ci-yavo
+          persist-credentials: false
+      - name: Install only verified locked Zig (no compiler bootstrap)
+        working-directory: .ci-yavo
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$TOOLCHAIN_SOURCE"
+          export YAVO_HOME="$RUNNER_TEMP/witness-yavo"
+          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/witness-zig-global"
+          export ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/witness-zig-local"
+          mkdir -m700 "$YAVO_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
+          printf 'YAVO_HOME=%s\nZIG_GLOBAL_CACHE_DIR=%s\nZIG_LOCAL_CACHE_DIR=%s\n' "$YAVO_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" >> "$GITHUB_ENV"
+          python3 -B tools/seed/seed.py install-zig
+          version=$(sed -n 's/^zig_version = //p' compiler/toolchain.lock)
+          zig="$YAVO_HOME/toolchains/zig-x86_64-linux-$version/zig"
+          test "$version" = 0.17.1
+          test "$("$zig" version)" = "$version"
+          printf '%s  %s\n' '58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b' "$zig" | sha256sum -c -
+          printf 'WITNESS_ZIG=%s\n' "$zig" >> "$GITHUB_ENV"
+      - name: Build one static witness and verify pure helpers and namespace guard
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          E="$RUNNER_TEMP/witness-evidence"
+          B="$RUNNER_TEMP/witness-package"
+          mkdir -m700 "$E" "$B" "$B/fixture"
+          "$WITNESS_ZIG" cc -target x86_64-linux-musl -std=c17 -Wall -Wextra -Werror -O2 -static \
+            tests/nonloopback_witness.c -o "$B/fixture/nonloopback-witness" \
+            > "$E/build.stdout" 2> "$E/build.stderr"
+          cp tests/nonloopback_witness.c tests/run_nonloopback_witness.sh "$B/fixture/"
+          chmod 700 "$B/fixture/nonloopback-witness" "$B/fixture/run_nonloopback_witness.sh"
+          cp "$(dirname "$WITNESS_ZIG")/LICENSE" "$B/fixture/LICENSE-ZIG.txt"
+          cp "$(dirname "$WITNESS_ZIG")/lib/libc/musl/COPYRIGHT" "$B/fixture/COPYRIGHT-MUSL.txt"
+          cp .ci-yavo/compiler/toolchain.lock "$B/fixture/toolchain.lock"
+          readelf -h -l -d "$B/fixture/nonloopback-witness" > "$E/elf.txt"
+          grep -q 'Advanced Micro Devices X86-64' "$E/elf.txt"
+          if grep -Eq 'INTERP|\(NEEDED\)' "$E/elf.txt"; then echo 'witness is not static' >&2; exit 1; fi
+          "$B/fixture/nonloopback-witness" --selftest | tee "$E/selftest.json"
+          set +e
+          "$B/fixture/nonloopback-witness" /bin/false "$(readlink /proc/self/ns/net)" > "$E/guard.stdout" 2> "$E/guard.stderr"
+          guard=$?
+          set -e
+          test "$guard" = 1
+          grep -q 'strcmp(parent,current)' "$E/guard.stderr"
+          cp "$E/selftest.json" "$E/guard.stdout" "$E/guard.stderr" "$E/elf.txt" "$B/fixture/"
+          python3 -B - "$B/fixture" "$E" <<'PY'
+          import hashlib,json,os,sys,subprocess
+          from pathlib import Path
+          b,e=map(Path,sys.argv[1:])
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          assert json.loads((e/"selftest.json").read_text())["status"]=="passed"
+          assert json.loads((e/"guard.stdout").read_text())=={"status":"failed","checks":0}
+          receipt={"status":"built","scope":"static Linux x86-64 musl test witness; pure selftest and refused parent namespace only, no actual proxy/nonloopback workload",
+                   "source_commit":os.environ["GITHUB_SHA"],"toolchain_source":os.environ["TOOLCHAIN_SOURCE"],
+                   "zig_version":subprocess.check_output([os.environ["WITNESS_ZIG"],"version"],text=True).strip(),
+                   "zig_binary_sha256":sha(Path(os.environ["WITNESS_ZIG"])),
+                   "source_sha256":sha(b/"nonloopback_witness.c"),"wrapper_sha256":sha(b/"run_nonloopback_witness.sh"),
+                   "binary_sha256":sha(b/"nonloopback-witness"),"binary_bytes":(b/"nonloopback-witness").stat().st_size,
+                   "static_no_INTERP_no_NEEDED":True}
+          (b/"BUILD-INFO.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")
+          (e/"build-receipt.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")
+          PY
+          (cd "$B/fixture"; sha256sum BUILD-INFO.json nonloopback-witness nonloopback_witness.c run_nonloopback_witness.sh toolchain.lock LICENSE-ZIG.txt COPYRIGHT-MUSL.txt selftest.json guard.stdout guard.stderr elf.txt > SHA256SUMS)
+          name="nonloopback-witness-linux-x86_64-${GITHUB_SHA:0:12}.tar.gz"
+          tar -czf "$B/$name" -C "$B" fixture
+          (cd "$B"; sha256sum "$name" > SHA256SUMS)
+          cat "$E/build-receipt.json" "$B/SHA256SUMS"
+      - name: Upload static owner-use fixture (not a production binary or release)
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nonloopback-witness-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/witness-package/*.tar.gz
+            ${{ runner.temp }}/witness-package/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve original witness build and guard receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nonloopback-witness-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/witness-evidence/
+          if-no-files-found: warn
+          retention-days: 14
