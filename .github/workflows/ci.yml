@@ -2,7 +2,7 @@ name: Proxy Linux CI
 
 on:
   push:
-    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p25-portable-staging]
+    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p25-portable-staging, proxy-p28-udp-external-staging]
   pull_request:
     branches: [main]
 
@@ -118,6 +118,36 @@ jobs:
           EVIDENCE="$RUNNER_TEMP/proxy-evidence"
           python3 -B tools/verify-receipts.py "$EVIDENCE" debug release | tee "$EVIDENCE/test-gate.json"
           test "$(sha256sum out/yavo-proxy-release | cut -d' ' -f1)" = "$(cat "$EVIDENCE/tested-release-sha256.txt")"
+      - name: Build static P28 independent namespace witness and reject direct execution
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/proxy-evidence"
+          B="$RUNNER_TEMP/tun-udp-witness"
+          mkdir -m700 "$B" "$B/fixture"
+          "$PROXY_ZIG" cc -target x86_64-linux-musl -std=c17 -Wall -Wextra -Werror -O2 -s -static \
+            tests/tun_udp_external_witness.c -o "$B/fixture/tun-udp-external-witness" \
+            > "$E/tun-udp-witness-build.stdout" 2> "$E/tun-udp-witness-build.stderr"
+          cp tests/tun_udp_external_witness.c tests/tun_fd_witness.c tests/run_tun_udp_external_witness.sh "$B/fixture/"
+          cp "$(dirname "$PROXY_ZIG")/LICENSE" "$B/fixture/LICENSE-ZIG.txt"
+          cp "$(dirname "$PROXY_ZIG")/lib/libc/musl/COPYRIGHT" "$B/fixture/COPYRIGHT-MUSL.txt"
+          chmod 700 "$B/fixture/tun-udp-external-witness" "$B/fixture/run_tun_udp_external_witness.sh"
+          readelf -h -l -d "$B/fixture/tun-udp-external-witness" > "$B/fixture/elf.txt"
+          grep -q 'Advanced Micro Devices X86-64' "$B/fixture/elf.txt"
+          if grep -Eq 'INTERP|\(NEEDED\)' "$B/fixture/elf.txt"; then exit 1; fi
+          set +e
+          "$B/fixture/tun-udp-external-witness" "$(readlink /proc/self/ns/net)" "$(readlink /proc/self/ns/user)" /bin/false /bin/false 4 > "$E/tun-udp-guard.stdout" 2> "$E/tun-udp-guard.stderr"
+          result=$?
+          set -e
+          test "$result" = 1
+          grep -Fq 'strcmp(outer,argv[1])' "$E/tun-udp-guard.stderr"
+          cp "$E/tun-udp-guard.stdout" "$E/tun-udp-guard.stderr" "$B/fixture/"
+          printf '%s\n' "$GITHUB_SHA" > "$B/fixture/application-commit.txt"
+          (cd "$B/fixture"; sha256sum application-commit.txt tun-udp-external-witness tun_udp_external_witness.c tun_fd_witness.c run_tun_udp_external_witness.sh LICENSE-ZIG.txt COPYRIGHT-MUSL.txt elf.txt tun-udp-guard.stdout tun-udp-guard.stderr > SHA256SUMS)
+          name="tun-udp-external-witness-linux-x86_64-${GITHUB_SHA:0:12}.tar.gz"
+          tar -czf "$B/$name" -C "$B" fixture
+          (cd "$B"; sha256sum "$name" > SHA256SUMS)
+          cp "$B/SHA256SUMS" "$E/tun-udp-witness-archive.sha256"
+          cat "$B/SHA256SUMS"
       - name: Package the SAME passing Release executable (no rebuild)
         run: |
           set -euo pipefail
@@ -143,6 +173,16 @@ jobs:
         with:
           name: proxy-candidate-linux-x86_64-${{ github.sha }}
           path: ${{ runner.temp }}/proxy-package/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload exact static external UDP witness for independent native gate
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tun-udp-external-witness-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/tun-udp-witness/*.tar.gz
+            ${{ runner.temp }}/tun-udp-witness/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
       - name: Preserve build and test receipts

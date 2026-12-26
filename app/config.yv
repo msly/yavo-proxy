@@ -484,7 +484,7 @@ fn credentials(text: str, span: JsonSpan) -> Credentials ! ConfigError {
 
 // Separate the explicit UDP allow-list from the shared TCP route table.
 // Used by both the original single v2 inlet and each new named inlet.
-fn udpSubset(text: str, span: JsonSpan, listen: int, allow6: bool, listen6: bool, routing: RoutePlan) -> Vec[Target] ! ConfigError {
+fn udpSubsetWith(text: str, span: JsonSpan, listen: int, allow6: bool, listen6: bool, routing: RoutePlan, external: bool, source6: bool) -> Vec[Target] ! ConfigError {
     let selected = try explicitTargets(text, span, listen, allow6, listen6)
     let first6 = selected[0].ip == 0
     var targets: Vec[Target] = []
@@ -492,15 +492,42 @@ fn udpSubset(text: str, span: JsonSpan, listen: int, allow6: bool, listen6: bool
         let index = route.targetIndexOf(routing.targets, candidate)
         if index == 0 { return err(issue("udp-target-not-authorized", span.start)) }
         if !route.isDirect(routing.targets[index - 1]) { return err(issue("udp-upstream-unsupported", span.start)) }
-        if !route.isLoopback(candidate) { return err(issue("udp-target-loopback", span.start)) }
+        if external {
+            if !route.isExternal(candidate) { return err(issue("udp-external-target", span.start)) }
+            if (candidate.ip == 0) != source6 { return err(issue("udp-external-family", span.start)) }
+        } else if !route.isLoopback(candidate) { return err(issue("udp-target-loopback", span.start)) }
         if (candidate.ip == 0) != first6 { return err(issue("udp-target-family", span.start)) }
         targets.push(routing.targets[index - 1])
     }
     return targets
 }
 
+fn udpSubset(text: str, span: JsonSpan, listen: int, allow6: bool, listen6: bool, routing: RoutePlan) -> Vec[Target] ! ConfigError {
+    return udpSubsetWith(text, span, listen, allow6, listen6, routing, false, false)
+}
+
+// This is a separate opt-in, not an extension of the old loopback list.
+// The explicit local source will be bound before SOCKS success is sent.
+fn applyUdpExternal(text: str, span: JsonSpan, listen: int, allow6: bool, listen6: bool, routing: inout RoutePlan) -> () ! ConfigError {
+    let keys = ["sourceIp".toString(), "targets".toString()]
+    let parts = json.selectObjectStrict(text[span.start..span.end], keys, 2) catch e {
+        return err(issue(e.code, span.start + e.offset))
+    }
+    for i in 0..2 {
+        if parts[i].start < 0 { return err(issue("udp-external-key", span.start)) }
+    }
+    let sourcePos = absoluteSpan(span, parts[0])
+    let source = route.externalSource(try stringAt(text, sourcePos))
+    if !route.isExternal(source) || (source.ip == 0 && !allow6) {
+        return err(issue("udp-external-source", sourcePos.start))
+    }
+    let selected = try udpSubsetWith(text, absoluteSpan(span, parts[1]), listen, allow6, listen6, routing, true, source.ip == 0)
+    routing.udpTargets = selected
+    routing.udpExternalSource = route.addressText(source)
+}
+
 // Root validation remains exactly depth 2 for old configurations. Only
-// the explicitly named inbounds or socks5Upstreams can select deeper fixed schemas.
+// explicitly selected inbounds/upstreams/rules/external UDP can select deeper fixed schemas.
 fn rootSlots(text: str, keys: []String) -> Vec[JsonSpan] ! ConfigError {
     return json.selectObjectStrict(text, keys, 2) catch shallow {
         if shallow.code != "depth" { return err(issue(shallow.code, shallow.offset)) }
@@ -508,14 +535,14 @@ fn rootSlots(text: str, keys: []String) -> Vec[JsonSpan] ! ConfigError {
             // A valid JSON document with a new explicit array can still
             // report root duplicates/unknown keys after that array. Preserve
             // the original shallower diagnostic for unrelated old inputs.
-            let named = ["inbounds".toString(), "socks5Upstreams".toString(), "routeRules".toString()]
+            let named = ["inbounds".toString(), "socks5Upstreams".toString(), "routeRules".toString(), "udpExternal".toString()]
             let found = json.selectObject(text, named, 4) catch _ {
                 return err(issue(shallow.code, shallow.offset))
             }
-            if found[0].start >= 0 || found[1].start >= 0 || found[2].start >= 0 { return err(issue(deeper.code, deeper.offset)) }
+            if found[0].start >= 0 || found[1].start >= 0 || found[2].start >= 0 || found[3].start >= 0 { return err(issue(deeper.code, deeper.offset)) }
             return err(issue(shallow.code, shallow.offset))
         }
-        if expanded[21].start < 0 && expanded[22].start < 0 && expanded[23].start < 0 { return err(issue(shallow.code, shallow.offset)) }
+        if expanded[21].start < 0 && expanded[22].start < 0 && expanded[23].start < 0 && expanded[24].start < 0 { return err(issue(shallow.code, shallow.offset)) }
         return expanded
     }
 }
@@ -637,7 +664,7 @@ fn parseInbounds(text: str, span: JsonSpan, allow6: bool, routing: RoutePlan, id
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString(), "udpTargets".toString(), "inbounds".toString(), "socks5Upstreams".toString(), "routeRules".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString(), "udpTargets".toString(), "inbounds".toString(), "socks5Upstreams".toString(), "routeRules".toString(), "udpExternal".toString()]
     let slots = try rootSlots(text, keys)
     let named = slots[21].start >= 0
     for i in 0..4 {
@@ -649,7 +676,7 @@ pub fn parse(text: str) -> Config ! ConfigError {
     if !multi && version != "1" { return err(issue("version", v.start)) }
     if named {
         if !multi { return err(issue("inbounds-v2-only", slots[21].start)) }
-        for i in [1, 2, 7, 12, 18, 20] {
+        for i in [1, 2, 7, 12, 18, 20, 24] {
             if slots[i].start >= 0 { return err(issue("inbounds-exclusive", slots[i].start)) }
         }
     }
@@ -721,7 +748,7 @@ pub fn parse(text: str) -> Config ! ConfigError {
             return err(issue("expected-bool", span.start))
         }
         if udp && protocol != "socks5" { return err(issue("udp-protocol", span.start)) }
-        if udp && multi && slots[20].start < 0 { return err(issue("udp-v2-unsupported", span.start)) }
+        if udp && multi && slots[20].start < 0 && slots[24].start < 0 { return err(issue("udp-v2-unsupported", span.start)) }
     }
     var routing = try routePlan(text, slots[8], slots[22], slots[9], listen, targets, multi, allow6, ruleMode)
     // Alias rules depend on the already authorized static/DNS endpoint
@@ -739,6 +766,12 @@ pub fn parse(text: str) -> Config ! ConfigError {
         let span = slots[20]
         if !multi || !udp { return err(issue("udp-targets-opt-in", span.start)) }
         routing.udpTargets = try udpSubset(text, span, listen, allow6, listen6, routing)
+    }
+    if slots[24].start >= 0 {
+        let span = slots[24]
+        if !multi || !udp { return err(issue("udp-external-opt-in", span.start)) }
+        if slots[20].start >= 0 { return err(issue("udp-external-exclusive", span.start)) }
+        try applyUdpExternal(text, span, listen, allow6, listen6, &routing)
     }
     let policy = try tcpSession(text, slots[10], ms)
     if udp && policy.idleMs != 0 { return err(issue("udp-tcp-session-unsupported", slots[10].start)) }

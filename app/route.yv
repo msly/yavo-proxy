@@ -159,6 +159,25 @@ pub fn target6(ip: Ip6, port: int) -> Target {
     return Target{a6: ip.a, b6: ip.b, c6: ip.c, d6: ip.d, port: port}
 }
 
+// The explicit UDP egress does not permit wildcard or loopback addresses.
+// Use the same numeric validation as the ordinary exact target table.
+pub fn isExternal(target: Target) -> bool {
+    if target.ip == 0 { return ip6.valid(address6(target)) && !isLoopback(target) }
+    return validIp(target.ip) && !isLoopback(target)
+}
+
+pub fn externalSource(text: str) -> Target {
+    if let colon = text.find(":") {
+        let ip = ip6.parse(text) ?? return Target{}
+        let source = target6(ip, 0)
+        if !isExternal(source) { return Target{} }
+        return source
+    }
+    let source = Target{ip: ipv4(text)}
+    if !isExternal(source) { return Target{} }
+    return source
+}
+
 pub fn numericTarget(authority: str) -> Target {
     if authority.startsWith("[") {
         let close = authority.find("]") ?? return Target{}
@@ -257,6 +276,7 @@ pub struct RoutePlan {
     dnsPort: int = 0
     dnsTimeoutMs: int = 0
     udpTargets: Vec[Target] = []
+    udpExternalSource: String = ""
 }
 
 // Exact spelling selects the one explicitly configured label. A zero index

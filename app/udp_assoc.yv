@@ -124,10 +124,10 @@ pub fn packetTarget(wire: []byte, targets: []Target, allow6: bool) -> PacketTarg
 
 // Only a verified actual source is passed here. Appends its full numeric
 // address (including the family) and exactly the received payload.
-pub fn encodeTargetResponse(source: Target, data: []byte, out: inout Vec[byte]) -> bool {
+fn encodeAuthorizedResponse(source: Target, data: []byte, out: inout Vec[byte], external: bool) -> bool {
     while out.len() > 0 { let _ = out.pop() }
     if source.port < 1 || source.port > 65535 || data.len() > payloadLimit() ||
-        !route.isLoopback(source) { return false }
+        (external && !route.isExternal(source)) || (!external && !route.isLoopback(source)) { return false }
     out.push(0)
     out.push(0)
     out.push(0)
@@ -147,6 +147,10 @@ pub fn encodeTargetResponse(source: Target, data: []byte, out: inout Vec[byte]) 
     return true
 }
 
+pub fn encodeTargetResponse(source: Target, data: []byte, out: inout Vec[byte]) -> bool {
+    return encodeAuthorizedResponse(source, data, &out, false)
+}
+
 pub fn encodeResponse(source: int, data: []byte, out: inout Vec[byte]) -> bool {
     return encodeTargetResponse(Target{ip: route.loopbackIp(), port: source}, data, &out)
 }
@@ -156,6 +160,7 @@ pub struct Association {
     private front: DatagramSocket
     private back: DatagramSocket
     private bound: Target
+    private external: bool = false
 }
 
 fn endpoint(target: Target) -> Endpoint {
@@ -166,6 +171,10 @@ fn endpoint(target: Target) -> Endpoint {
 // the TCP listener's actual loopback address; the upstream family comes
 // only from the explicitly selected, direct UDP target subset.
 pub fn open(control: Stream, source: int, targets: []Target, legacy: bool) -> Association ! tcp.Error {
+    return openWithSource(control, source, targets, legacy, "")
+}
+
+pub fn openWithSource(control: Stream, source: int, targets: []Target, legacy: bool, sourceIp: str) -> Association ! tcp.Error {
     if targets.len() == 0 || targets.len() > 16 || source < 1 || source > 65535 { return err(.InvalidArgument) }
     let tcpPeer = try net.peerEndpoint(control)
     let tcpLocal = try net.localEndpoint(control)
@@ -176,8 +185,11 @@ pub fn open(control: Stream, source: int, targets: []Target, legacy: bool) -> As
         (legacy && (client.ip != route.loopbackIp() || local.ip != route.loopbackIp())) ||
         route.targetIndexOf(targets, client) != 0 { return err(.InvalidArgument) }
     let back6 = targets[0].ip == 0
+    let external = sourceIp.len() > 0
+    if external && legacy { return err(.InvalidArgument) }
     for target in targets {
-        if !route.isLoopback(target) || !route.isDirect(target) || (target.ip == 0) != back6 {
+        if (external && !route.isExternal(target)) || (!external && !route.isLoopback(target)) ||
+            !route.isDirect(target) || (target.ip == 0) != back6 {
             return err(.InvalidArgument)
         }
     }
@@ -187,11 +199,17 @@ pub fn open(control: Stream, source: int, targets: []Target, legacy: bool) -> As
     if sameEndpoint(local, client) || route.targetIndexOf(targets, local) != 0 { return err(.InvalidArgument) }
     var backLocal = Target{ip: route.loopbackIp()}
     if back6 { backLocal = route.target6(ip6.loopback(), 0) }
+    if external {
+        backLocal = route.externalSource(sourceIp)
+        if !route.isExternal(backLocal) || (backLocal.ip == 0) != back6 { return err(.InvalidArgument) }
+    }
+    // No wildcard/loopback fallback. An unavailable explicit local IP
+    // fails here and automatically drops the front socket before success.
     let back = try net.bindDatagram(endpoint(backLocal))
     backLocal.port = try net.datagramPort(back)
     if sameEndpoint(backLocal, client) || sameEndpoint(backLocal, local) ||
         route.targetIndexOf(targets, backLocal) != 0 { return err(.InvalidArgument) }
-    return Association{client: endpoint(client), front: front, back: back, bound: local}
+    return Association{client: endpoint(client), front: front, back: back, bound: local, external: external}
 }
 
 pub fn bound(association: Association) -> Target { return association.bound }
@@ -272,7 +290,7 @@ fn forwardResponse(control: Stream, association: Association, targets: []Target,
             if index > 0 && sent[index - 1] {
                 let open = try controlOpen(control, &controlData, end)
                 if !open { return false }
-                if encodeTargetResponse(source, payload, &outgoing) {
+                if encodeAuthorizedResponse(source, payload, &outgoing, association.external) {
                     let _ = try send(association.front, association.client, outgoing, end)
                 }
             }

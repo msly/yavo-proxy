@@ -2,7 +2,7 @@ name: TLS upstream candidate (opt-in Linux)
 
 on:
   push:
-    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging]
+    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p28-udp-external-staging]
   workflow_dispatch:
 
 permissions:
@@ -124,6 +124,20 @@ jobs:
           import json,sys
           from pathlib import Path
           p=Path(sys.argv[1]); rel=json.loads((p/'udp2-reject-release.json').read_text()); san=json.loads((p/'udp2-reject-san.json').read_text())
+          assert rel['status']==san['status']=='passed' and rel['checks']==san['checks']==1 and rel['cases']==san['cases']
+          assert rel['binary_sha256']==json.loads((p/'release.json').read_text())['binary_sha256']
+          assert san['binary_sha256']==json.loads((p/'san.json').read_text())['binary_sha256']
+          PYCODE
+      - name: External ordinary UDP opt-in must not reach the TLS entry
+        run: |
+          set -euo pipefail
+          python3 -B tests/tls_udp_external_reject.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" | tee "$RUNNER_TEMP/tls-evidence/udp-external-reject-release.json"
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            python3 -B tests/tls_udp_external_reject.py "$RUNNER_TEMP/tls-san/proxy-tls-san" | tee "$RUNNER_TEMP/tls-evidence/udp-external-reject-san.json"
+          python3 -B - "$RUNNER_TEMP/tls-evidence" <<'PYCODE'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1]); rel=json.loads((p/'udp-external-reject-release.json').read_text()); san=json.loads((p/'udp-external-reject-san.json').read_text())
           assert rel['status']==san['status']=='passed' and rel['checks']==san['checks']==1 and rel['cases']==san['cases']
           assert rel['binary_sha256']==json.loads((p/'release.json').read_text())['binary_sha256']
           assert san['binary_sha256']==json.loads((p/'san.json').read_text())['binary_sha256']

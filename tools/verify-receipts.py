@@ -47,7 +47,7 @@ def verify_extracted(cases):
 
 NATIVE = {"app:" + name + "_test.yv" for name in (
     "protocol", "socks5", "config", "relay", "udp_assoc", "routes",
-    "session_policy", "host_alias", "http_forward", "dns", "endpoint", "auth", "ip6", "dns6", "udp_v2", "inbounds", "outbounds", "route_rules",
+    "session_policy", "host_alias", "http_forward", "dns", "endpoint", "auth", "ip6", "dns6", "udp_v2", "inbounds", "outbounds", "route_rules", "udp_external",
 )}
 
 def require(condition, message):

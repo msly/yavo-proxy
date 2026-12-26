@@ -1,0 +1,65 @@
+use std/net
+use config
+use route
+use udp_assoc
+use ip6
+
+fn rejected(text: str, reason: str) -> bool {
+    let _ = config.parse(text) catch e { return e.code == reason && e.offset >= 0 }
+    return false
+}
+
+fn external(doc: str, source: str, targets: str) -> String {
+    return format("${doc},\"udpExternal\":{\"sourceIp\":\"${source}\",\"targets\":${targets}}}")
+}
+
+fn main() {
+    let root = "{\"version\":2,\"protocol\":\"socks5\",\"listenPort\":0,\"timeoutMs\":3000,\"ipv6\":true,\"targets\":[\"192.0.2.1:6281\",\"[2001:db8::1]:6281\",\"127.0.0.1:6281\"],\"routes\":{\"192.0.2.1:6281\":\"direct\",\"[2001:db8::1]:6281\":\"direct\",\"127.0.0.1:6281\":\"direct\"}"
+    let doc = format("${root},\"udpAssociate\":true")
+    let four = config.parse(external(doc, "192.0.2.10", "[\"192.0.2.1:6281\"]")) catch _ { panic("external IPv4") }
+    let six = config.parse(external(doc, "2001:db8::10", "[\"[2001:db8::1]:6281\"]")) catch _ { panic("external IPv6") }
+    assert(four.udpAssociate && four.routing.udpExternalSource == "192.0.2.10" && four.routing.udpTargets.len() == 1)
+    assert(six.udpAssociate && six.routing.udpExternalSource == "2001:db8::10" && six.routing.udpTargets.len() == 1)
+    assert(route.isExternal(four.routing.udpTargets[0]) && route.isExternal(six.routing.udpTargets[0]))
+    assert(rejected(format("${doc}}"), "udp-v2-unsupported"))
+    assert(rejected(format("${doc},\"udpTargets\":[\"192.0.2.1:6281\"]}"), "udp-target-loopback"))
+    assert(rejected(external(root, "192.0.2.10", "[\"192.0.2.1:6281\"]"), "udp-external-opt-in"))
+    assert(rejected(external(doc, "127.0.0.1", "[\"192.0.2.1:6281\"]"), "udp-external-source"))
+    assert(rejected(external(doc, "0.0.0.0", "[\"192.0.2.1:6281\"]"), "udp-external-source"))
+    assert(rejected(external(doc, "localhost", "[\"192.0.2.1:6281\"]"), "udp-external-source"))
+    assert(rejected(external(doc, "::", "[\"[2001:db8::1]:6281\"]"), "udp-external-source"))
+    assert(rejected(external(doc, "::ffff:192.0.2.10", "[\"[2001:db8::1]:6281\"]"), "udp-external-source"))
+    assert(rejected(external(doc, "192.0.2.10", "[\"[2001:db8::1]:6281\"]"), "udp-external-family"))
+    assert(rejected(external(doc, "192.0.2.10", "[\"192.0.2.9:6281\"]"), "udp-target-not-authorized"))
+    assert(rejected(external(doc, "192.0.2.10", "[\"127.0.0.1:6281\"]"), "udp-external-target"))
+    assert(rejected(external(doc, "192.0.2.10", "[]"), "no-targets"))
+    assert(rejected(format("${doc},\"udpExternal\":{\"sourceIp\":\"192.0.2.10\"}}"), "udp-external-key"))
+    assert(rejected(format("${doc},\"udpExternal\":{\"sourceIp\":\"192.0.2.10\",\"targets\":[\"192.0.2.1:6281\"],\"extra\":0}}"), "unknown-key"))
+    assert(rejected(format("${doc},\"udpExternal\":{\"sourceIp\":\"192.0.2.10\",\"sourceIp\":\"192.0.2.11\",\"targets\":[\"192.0.2.1:6281\"]}}"), "duplicate-key"))
+    assert(rejected(format("${doc},\"udpTargets\":[\"127.0.0.1:6281\"],\"udpExternal\":{\"sourceIp\":\"192.0.2.10\",\"targets\":[\"192.0.2.1:6281\"]}}"), "udp-external-exclusive"))
+    let legacy = "{\"version\":1,\"protocol\":\"socks5\",\"listenPort\":0,\"timeoutMs\":3000,\"udpAssociate\":true,\"targetIp\":\"127.0.0.1\",\"targetPorts\":[6281]"
+    assert(rejected(external(legacy, "192.0.2.10", "[\"192.0.2.1:6281\"]"), "udp-external-opt-in"))
+    let chained = "{\"version\":2,\"protocol\":\"socks5\",\"listenPort\":0,\"timeoutMs\":3000,\"targets\":[\"192.0.2.1:6281\"],\"routes\":{\"192.0.2.1:6281\":\"hop\"},\"socks5Upstream\":{\"name\":\"hop\",\"ip\":\"127.0.0.1\",\"port\":18082},\"udpAssociate\":true"
+    assert(rejected(external(chained, "192.0.2.10", "[\"192.0.2.1:6281\"]"), "udp-upstream-unsupported"))
+    let named = "{\"version\":2,\"timeoutMs\":3000,\"targets\":[\"192.0.2.1:6281\"],\"routes\":{\"192.0.2.1:6281\":\"direct\"},\"inbounds\":[{\"name\":\"socks\",\"protocol\":\"socks5\",\"listenPort\":0,\"workers\":1,\"waiting\":1}]"
+    assert(rejected(external(named, "192.0.2.10", "[\"192.0.2.1:6281\"]"), "inbounds-exclusive"))
+    let head: Vec[byte] = [5, 3, 0, 1]
+    let peer = Endpoint{ip: "127.0.0.1".toString(), port: 32000}
+    let goodSource: Vec[byte] = [127, 0, 0, 1, 1, 2]
+    let zeroSource: Vec[byte] = [127, 0, 0, 1, 0, 0]
+    let wrongSource: Vec[byte] = [192, 0, 2, 10, 1, 2]
+    assert(udp_assoc.requestV2(head, goodSource, peer, four.routing.udpTargets, true).port == 258)
+    assert(udp_assoc.requestV2(head, zeroSource, peer, four.routing.udpTargets, true).code == 2)
+    assert(udp_assoc.requestV2(head, wrongSource, peer, four.routing.udpTargets, true).code == 2)
+    var wire: Vec[byte] = [0, 0, 0, 1, 192, 0, 2, 1, 24, 137]
+    assert(udp_assoc.packetTarget(wire, four.routing.udpTargets, true).index == 1)
+    wire[2] = 1
+    assert(udp_assoc.packetTarget(wire, four.routing.udpTargets, true).index == 0)
+    wire[2] = 0
+    wire[7] = 9
+    assert(udp_assoc.packetTarget(wire, four.routing.udpTargets, true).index == 0)
+    var response: Vec[byte] = []
+    let empty: Vec[byte] = []
+    assert(!udp_assoc.encodeTargetResponse(four.routing.udpTargets[0], empty, &response))
+    println("explicit external UDP immutable source/target subset and old loopback contracts passed")
+}

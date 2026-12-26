@@ -165,12 +165,12 @@ pub fn fail(client: Stream, code: byte) {
     let _ = net.write(client, msg, 100)
 }
 
-fn serveUdp(client: Stream, udp: UdpRequest, targets: []Target, allow6: bool, legacy: bool, end: int) {
+fn serveUdp(client: Stream, udp: UdpRequest, targets: []Target, allow6: bool, legacy: bool, end: int, sourceIp: str) {
     if udp.code != 0 {
         fail(client, udp.code)
         return
     }
-    let association = udp_assoc.open(client, udp.port, targets, legacy) catch _ {
+    let association = udp_assoc.openWithSource(client, udp.port, targets, legacy, sourceIp) catch _ {
         fail(client, 1)
         return
     }
@@ -251,14 +251,14 @@ pub fn serveStartWith[P: SocksPolicy](client: Stream, allowed: []int, routing: R
                 return
             }
             let udp = udp_assoc.requestV2(head, address, peer, udpTargets, routing.ipv6)
-            serveUdp(client, udp, udpTargets, routing.ipv6, false, end)
+            serveUdp(client, udp, udpTargets, routing.ipv6, false, end, routing.udpExternalSource)
         } else {
             if routing.upstreams.len() != 0 || routing.upstreamTargets.len() != 0 {
                 fail(client, 7)
                 return
             }
             let udp = udp_assoc.requestCode(head, address, allowed)
-            serveUdp(client, udp, routing.targets, false, true, end)
+            serveUdp(client, udp, routing.targets, false, true, end, "")
         }
         return
     }

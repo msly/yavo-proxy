@@ -1,6 +1,6 @@
 # yavo-proxy
 
-一个用普通 Yavo 模块实现的本地 HTTP/1.1 CONNECT、SOCKS5 CONNECT、显式可选普通 HTTP GET/HEAD 和 UDP ASSOCIATE 代理。它只连接**操作者在启动时明确授权的数值端点**。旧 CLI 与 v1 配置仍仅允许 `127.0.0.1`；显式 v2 可选择有限的完整数值 TCP 端点（默认 IPv4:port；另需 `ipv6:true` 才允许 `[IPv6]:port`，包括操作者明确许可的非回环端点），逐端点选择 direct 或受信本机 SOCKS5 上游。监听默认 `127.0.0.1`，显式 IPv6 模式可选仅 `::1`，没有任意目标、通配监听或默认外连。支持显式入站用户名/密码认证（HTTP Basic 或 SOCKS5 USER/PASS），默认关闭。静态名称别名不查 DNS；可选择受信本机 DNS-over-TCP 解析器，在该名称的预授权数值地址集合内确认并选择目标。v2 尚未验证真实非回环网络拨号，见下文。
+一个用普通 Yavo 模块实现的本地 HTTP/1.1 CONNECT、SOCKS5 CONNECT、显式可选普通 HTTP GET/HEAD 和 UDP ASSOCIATE 代理。它只连接**操作者在启动时明确授权的数值端点**。旧 CLI 与 v1 配置仍仅允许 `127.0.0.1`；显式 v2 可选择有限的完整数值 TCP 端点（默认 IPv4:port；另需 `ipv6:true` 才允许 `[IPv6]:port`，包括操作者明确许可的非回环端点），逐端点选择 direct 或受信本机 SOCKS5 上游。监听默认 `127.0.0.1`，显式 IPv6 模式可选仅 `::1`，没有任意目标、通配监听或默认外连。支持显式入站用户名/密码认证（HTTP Basic 或 SOCKS5 USER/PASS），默认关闭。静态名称别名不查 DNS；可选择受信本机 DNS-over-TCP 解析器，在该名称的预授权数值地址集合内确认并选择目标。Linux 私有网络命名空间中已验证显式文档地址的实际 TCP 连接；真实外部网络部署没有验证，见下文。
 
 普通入口固定 Yavo 网络基础库 `bd761b564bec48729dc22a3157fea4eb7ac9fa0b`（NET07/08，已合入该主仓）；独立 TLS 入口固定实验 native/owned-service 编译器 `b7e01db6b9073e357d2748c4cd9adc7e1e8b2912`（NET13R1，非正式发行 API）。已发布的 `v0.7.0-rc.3` 不含这些新接口。实际验收环境为 Linux x86-64；Python、curl 与 OpenSSL 开发依赖是构建/测试工具，并非普通代理运行所需。
 
@@ -44,10 +44,11 @@ pthread 实现并入 libc）；构建、打包、解包均核对，不允许其�
 | 数值目标及路由 | IPv4/IPv6 精确白名单、direct 或显式 v2 的 1..4 个具名受信本机 SOCKS5 上游（逐目标唯一选择） | 混合入口另支持各自 CA/名称的 TLS-SOCKS5 出站；旧单上游命令保持原合同 |
 | 名称授权 | 静态完整 authority；受控本机 DNS-over-TCP A/AAAA 分别显式选择、全答复白名单 | 同一授权与 DNS 逻辑，无隐式回退 |
 | 入站认证 | 可选 HTTP Basic/SOCKS5 USER/PASS，本机明文 | 同 |
-| SOCKS5 UDP | v1 IPv4；v2 显式同族 direct 回环后端子集，可与前端地址族不同 | 混合入口支持同一 direct 回环子集；TLS 上游及旧单上游命令拒绝 |
+| SOCKS5 UDP | v1 IPv4；v2 显式同族 direct 回环子集；独立 SOCKS5 入口另有严格 `udpExternal` 非回环数值直连子集，需指定实际本机源地址 | 混合入口仍只支持原回环子集；TLS 上游及旧单上游命令拒绝 |
 | TLS | 不透明 HTTPS 透传，代理不做 TLS 终结 | OpenSSL 3 验证 CA/DNS SAN，外层 TLS1.2/1.3；不做 MITM 或客户端入站 TLS |
 | 资源控制 | 明确队列、worker、握手/session 期限；多入口合计最多4 worker/8等待 | 混合入口同左；可选 Linux SIGINT/SIGTERM 关闭监听/丢弃未派发任务，活跃会话按原期限结束 |
-| 其余协议、TUN、系统/透明代理、广域 UDP、通用 DNS、任意公网代理 | 尚未实现 | 尚未实现 |
+| 独立 Linux TUN 助手 | 固定成熟 Hev/lwIP、由可信调用方交付既有 TUN FD，不自动更改宿主网络；见 [native/tun](native/tun/README.md) | 非默认发行二进制、不是系统自动透明代理 |
+| 其余协议、自动系统/透明代理、任意广域 UDP、通用 DNS、任意公网代理 | 尚未实现 | 尚未实现 |
 
 上一阶段已独立实测普通16项原生、227组 Debug/Release、TLS21组 Release 和21组 ASan/UBSan。当前门保留原有序名称摘要并增加多出站6组和1项原生、TLS合法新格式拒绝2组。**当前集成工作流保留全部旧门，另外要求普通防TLS降级1组、混合TLS4组和真实停机4组：精确提交普通 Debug/Release 各239、18项原生（含规则路由5组），独立TLS33+33（含规则路由2组）及独立信号宿主32轮/版，且必须实测同一归档解包的可执行文件后才允许上传。** 只有相应 Actions 的真实成功回执才是此精确版本的远端证明，不能拿旧版本回执代替。所有运行测试仅为 Linux x86-64 自建本机回环，未验真实非回环连接、跨平台实机或正式部署。不自动建 Release，不为独立代理项目选择许可证。
 
@@ -176,7 +177,7 @@ curl -qfsS --noproxy '' --socks5 127.0.0.1:18081 http://127.0.0.1:18080/probe.tx
 
 - v2 用 `targets` 替换 v1 的 `targetIp` 和 `targetPorts`（不能混用）；`routes` 必填，且精确覆盖每个端点。保留 `version`、`protocol`、`listenPort`、`timeoutMs` 及其余 TCP 可选配置的严格 JSON 约定。每个配置最多16个唯一规范数值端点；未开启 IPv6 时仅 IPv4:port。端口相同不等于同一端点。JSON转义解码后比较完整身份，拒绝重复、未知路线、缺失路线、别名冲突及 v1/v2 混写。CLI/v1 默认及旧字段保持原仅回环策略（未授权其它地址拒绝）。
 - 数字地址必须规范四段十进制，各段0..255、无前导零和替代表示；拒绝0/8、224..255首段（多播/保留）、末段255（保守拒绝广播拼写）、任意范围/子网/通配；未开启下节策略时拒绝 IPv6。具体子网广播/本机路由由 OS 网络配置决定，不宣称识别每个网络的定向广播；TCP不启广播。非回环地址也只允许操作者明确逐项列入，无自动网络发现、无默认放行。IPv4 默认监听、受信上游和 DNS 解析器仍固定为 `127.0.0.1`；冲突检查基于完整 IP:port，包括系统分配监听端口，不能连接自己的监听端点。与另一个 IP 使用相同端口合法。受信上游的实际网络行为不受本程序控制。
-- `routes`、`hostAliases`、`dnsHosts` 的键改为完整规范数字 authority，静态名称仍唯一映射一个数字端点。HTTP CONNECT、普通 GET/HEAD、SOCKS5 CONNECT 共用一个归一后的 TCP 目标表与选择/拨号路径；无按 port 单独回退，无选择同端口另一目标。v2 UDP ASSOCIATE 需额外显式提供同地址族、direct 回环的 `udpTargets` 数值端点子集；仅 `udpAssociate:true` 仍在启动前拒绝。旧 v1 的独立回环 UDP 合同不变。详见下方 UDP 说明。
+- `routes`、`hostAliases`、`dnsHosts` 的键改为完整规范数字 authority，静态名称仍唯一映射一个数字端点。HTTP CONNECT、普通 GET/HEAD、SOCKS5 CONNECT 共用一个归一后的 TCP 目标表与选择/拨号路径；无按 port 单独回退，无选择同端口另一目标。v2 UDP ASSOCIATE 需额外显式提供同地址族、direct 回环的 `udpTargets` 数值端点子集，或独立 SOCKS5 入口的明示非回环 `udpExternal`；仅 `udpAssociate:true` 仍在启动前拒绝。旧 v1 的独立回环 UDP 合同不变。详见下方 UDP 说明。
 - v2 的 A-only 可选 DNS 配置沿用 `dnsResolver`（本机 TCP DNS 服务）和 `dnsHosts`；显式 AAAA 配置独立见下节。同一个完整虚拟 hostname:port 可以在 v2 明确关联多个不同 IP、但相同**实际目标端口**的记录。例如：
 
 ```json
@@ -499,10 +500,27 @@ SOCKS5 回应：协商阶段无支持的方法时 `05 ff` 后关闭；错误版�
 ./out/yavo-proxy --config udp-v2.json
 ```
 
-- `udpTargets` 必须是 v2 SOCKS5 启用 `udpAssociate:true` 后的非空规范数值端点数组（最多16个）。每项必须已包含于 `targets` 且其 `routes` 为 `direct`，不得重复。只有 IPv4 的 127/8 回环地址（沿原有效数值地址规则）或启用 IPv6 后的 `::1`，不能是非回环地址、通配、多播、映射地址、名称或上游 route。其它 TCP 目标可以独立走上游，但永远不会被 UDP 选取；UDP 不会请求 DNS 或以 TCP/明文回退绕过路由。旧 v2 不配置该子集时仍拒绝 UDP。
+- `udpTargets` 必须是 v2 SOCKS5 启用 `udpAssociate:true` 后的非空规范数值端点数组（最多16个）。每项必须已包含于 `targets` 且其 `routes` 为 `direct`，不得重复。只有 IPv4 的 127/8 回环地址（沿原有效数值地址规则）或启用 IPv6 后的 `::1`，不能是非回环地址、通配、多播、映射地址、名称或上游 route。其它 TCP 目标可以独立走上游，但永远不会被 UDP 选取；UDP 不会请求 DNS 或以 TCP/明文回退绕过路由。旧 v2 不配置该子集或下述独立 `udpExternal` 时仍拒绝 UDP。
 - 单个后端 socket 只使用 `udpTargets` 指定的一种地址族；混合 IPv4/IPv6 的 UDP 目标子集启动前拒绝。前端家族由实际 TCP 控制监听地址决定（默认 IPv4；可选 `listenIp:"::1"`），可以与后端家族不同，因而支持 IPv4→IPv6、IPv6→IPv4 及同族，不需要额外的第三个 socket。
 - 客户端显式绑定其回环 UDP 源、在控制请求中声明完整数值地址和非零源端口。地址必须精确等于 TCP 对端（包括其它实际 127/8 对端），不得与授权 UDP 目标身份冲突。只接受该精确 UDP 源；按数值 IP+port+family 查已成功发送的目标索引，不因端口相同接受其它地址。IPv6 前端 BND 报实际 ATYP04/UDP 端口；响应头是实际后端来源，IPv4 10字节，IPv6 22字节，载荷至多8192字节（IPv6 整包最多8214字节）。不接受 ATYP03 或 FRAG。
-- 仍由两只独立拥有型 socket、有限已发送目标标记、同一绝对控制期限和原 worker 池维护。任一构造失败均不发布成功；控制结束或超时后资源释放，认证与 TCP 会话策略限制不变。每个报文本身没有密码学鉴权；该政策防止普通未授权源、目标和公开网络反射路径，并不抵抗具有本机原始 socket 特权的伪造，亦不保证受信 UDP 服务的请求/回复比例。没有通用速率限制、逐请求事务匹配、分片重组、任意 UDP 代理、跨公网 UDP 或 TLS/上游 UDP。
+- 仍由两只独立拥有型 socket、有限已发送目标标记、同一绝对控制期限和原 worker 池维护。任一构造失败均不发布成功；控制结束或超时后资源释放，认证与 TCP 会话策略限制不变。每个报文本身没有密码学鉴权；该政策防止普通未授权源、目标和公开网络反射路径，并不抵抗具有本机原始 socket 特权的伪造，亦不保证受信 UDP 服务的请求/回复比例。没有通用速率限制、逐请求事务匹配、分片重组、任意 UDP 代理、真实公网 UDP 验证或 TLS/上游 UDP。
+
+#### v2 独立入口明示非回环 UDP
+
+仅独立 `protocol:"socks5"` 的 v2 配置，使用 `udpAssociate:true` 和单一新字段 `udpExternal`，与旧 `udpTargets` 互斥：
+
+```json
+{
+  "version": 2, "protocol": "socks5", "listenPort": 18081, "timeoutMs": 10000,
+  "targets": ["192.0.2.1:18082"], "routes": {"192.0.2.1:18082": "direct"},
+  "udpAssociate": true,
+  "udpExternal": {"sourceIp": "192.0.2.10", "targets": ["192.0.2.1:18082"]}
+}
+```
+
+上述是测试用文档地址示例，需在操作者自己的隔离网络中预先存在，不能直接用于真实外部服务器。实际 `sourceIp` 必须是本机明确已配置的非回环数值地址（IPv6 需 `ipv6:true`）；不能使用通配、名称、映射、组播或不受支持的地址。每项目标必须同族、非回环、已在原始精确授权表内且实际 direct，不新增 DNS 或上游 UDP。前端监听及声明的客户端源始终为原回环安全边界。只有明确绑定源成功后才发 SOCKS 成功，绑定失败即关闭已有资源，绝不回退到通配或回环。响应仅从实际已发送的精确允许端点转发；报文本身无密码学鉴权，这不是开放公网转发代理。
+
+成熟 TUN 候选使用独立验证的补丁助手与此明确配置联动；必须由可信调用者配置既有 TUN/权限和路由，默认普通代理不打开 TUN。真实隔离验证由独立原生夹具完成，不将 CI 的静态编译或配置检查当作实际外部网络验证。
 
 `tests/udp_loopback.py` 与 `tests/udp_v2_loopback.py` 是可直接运行的自建客户端和真实回环后端，不需要外部服务器。v2 覆盖同端口不同 IPv4 地址、双族四种组合、真实 BND、绝对期限、空/NUL/8192字节、错误源与未授权响应、9-FD 部分构造及同进程重试；旧 v1 断言原样保留。TLS 独立入口仍明确拒绝任何 UDP。
 
