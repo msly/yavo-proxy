@@ -1,12 +1,13 @@
 // Separate explicitly TLS-enabled Linux executable. The ordinary main does
 // not import native.Resource or link an OpenSSL archive.
-use std/{args, fs, net, netserve, os, tcp}
+use std/{args, fs, net, netserve, os, sync, tcp}
 use config
 use route
 use relay
 use session
 use socks5
 use startup
+use multi_startup
 use protocol
 use outbound
 use tls/tls_transport
@@ -24,6 +25,16 @@ fn secureConnect(encoded: []byte, routing: RoutePlan, index: int, dnsIndex: int,
     // TLS-wrapped upstream. No direct or plaintext retry, even on TLS error.
     if routing.namedUpstreams || hop != routing.upstreamPort || hop < 1 || hop > 65535 ||
         route.targetIndex(routing.targets, route.loopbackIp(), hop) != 0 { return err(.InvalidArgument) }
+    return openSecure(encoded, routing, selected, end)
+}
+
+fn openSecure(encoded: []byte, routing: RoutePlan, selected: int, end: int) -> SecureTunnel ! tcp.Error {
+    if selected < 1 || selected > routing.targets.len() { return err(.InvalidArgument) }
+    let target = routing.targets[selected - 1]
+    let hop = route.hopPort(routing, target)
+    if hop < 1 || hop > 65535 || route.targetIndex(routing.targets, route.loopbackIp(), hop) != 0 {
+        return err(.InvalidArgument)
+    }
     var tube = try tls_transport.open(encoded, hop, end)
     let bound = try tls_transport.connectSocks(&tube, target, routing, end)
     return SecureTunnel{tube: tube, bound: bound}
@@ -56,13 +67,7 @@ struct TlsHandler: StreamHandler + HttpPolicy + SocksPolicy {
             session.reject(client, session.gatewayError(e), false)
             return
         }
-        let ms = relay.remaining(end) catch _ {
-            session.reject(client, 504, false)
-            return
-        }
-        session.textReply(client, "HTTP/1.1 200 Connection Established\r\n\r\n", ms) catch _ { return }
-        if early.len() > 0 { tls_transport.write(&tunnel.tube, early, end) catch _ { return } }
-        let _ = tls_transport.exchange(&tunnel.tube, client, budget)
+        finishHttp(client, tunnel, early, budget)
     }
     fn socks(self, client: Stream, routing: RoutePlan, decision: socks5.Decision, budget: Budget) {
         let end = budget.handshakeEnd
@@ -70,16 +75,108 @@ struct TlsHandler: StreamHandler + HttpPolicy + SocksPolicy {
             socks5.fail(client, 1)
             return
         }
-        let response = socks5.boundReplyTarget(tunnel.bound, routing.ipv6) catch _ {
+        finishSocks(client, tunnel, routing.ipv6, budget)
+    }
+}
+
+fn finishHttp(client: Stream, tunnel: sink SecureTunnel, early: []byte, budget: Budget) {
+    var owned = tunnel
+    let end = budget.handshakeEnd
+    let ms = relay.remaining(end) catch _ {
+        session.reject(client, 504, false)
+        return
+    }
+    session.textReply(client, "HTTP/1.1 200 Connection Established\r\n\r\n", ms) catch _ { return }
+    if early.len() > 0 { tls_transport.write(&owned.tube, early, end) catch _ { return } }
+    let _ = tls_transport.exchange(&owned.tube, client, budget)
+}
+
+fn finishSocks(client: Stream, tunnel: sink SecureTunnel, allow6: bool, budget: Budget) {
+    var owned = tunnel
+    let response = socks5.boundReplyTarget(owned.bound, allow6) catch _ {
+        socks5.fail(client, 1)
+        return
+    }
+    let ms = relay.remaining(budget.handshakeEnd) catch _ {
+        socks5.fail(client, 1)
+        return
+    }
+    net.write(client, response, ms) catch _ { return }
+    let _ = tls_transport.exchange(&owned.tube, client, budget)
+}
+
+struct TrustTable {
+    entries: Vec[Vec[byte]]
+}
+
+struct MixedPolicy: HttpPolicy + SocksPolicy {
+    trust: Arc[TrustTable]
+
+    fn http(self, client: Stream, routing: RoutePlan, decision: protocol.Decision, early: []byte,
+        budget: Budget, forwardEnabled: bool) {
+        let selected = outbound.resolve(routing, decision.targetIndex, decision.dnsIndex, budget.handshakeEnd) catch e {
+            session.reject(client, session.gatewayError(e), forwardEnabled)
+            return
+        }
+        let target = routing.targets[selected - 1]
+        if !route.targetTls(routing, target) {
+            session.servePlainResolved(client, routing, selected, decision, early, budget, forwardEnabled)
+            return
+        }
+        // In this slice no ordinary HTTP forwarding through TLS upstream.
+        // Never reinterpret it as a clear or direct connection.
+        if decision.forward {
+            session.reject(client, 405, false)
+            return
+        }
+        let index = target.upstreamIndex - 1
+        if index < 0 || index >= self.trust.entries.len() || self.trust.entries[index].len() == 0 {
+            session.reject(client, 502, forwardEnabled)
+            return
+        }
+        let tunnel = openSecure(self.trust.entries[index], routing, selected, budget.handshakeEnd) catch e {
+            session.reject(client, session.gatewayError(e), forwardEnabled)
+            return
+        }
+        finishHttp(client, tunnel, early, budget)
+    }
+
+    fn socks(self, client: Stream, routing: RoutePlan, decision: socks5.Decision, budget: Budget) {
+        let selected = outbound.resolve(routing, decision.targetIndex, decision.dnsIndex, budget.handshakeEnd) catch _ {
             socks5.fail(client, 1)
             return
         }
-        let ms = relay.remaining(end) catch _ {
+        let target = routing.targets[selected - 1]
+        if !route.targetTls(routing, target) {
+            socks5.servePlainResolved(client, routing, selected, budget)
+            return
+        }
+        let index = target.upstreamIndex - 1
+        if index < 0 || index >= self.trust.entries.len() || self.trust.entries[index].len() == 0 {
             socks5.fail(client, 1)
             return
         }
-        net.write(client, response, ms) catch _ { return }
-        let _ = tls_transport.exchange(&tunnel.tube, client, budget)
+        let tunnel = openSecure(self.trust.entries[index], routing, selected, budget.handshakeEnd) catch _ {
+            socks5.fail(client, 1)
+            return
+        }
+        finishSocks(client, tunnel, routing.ipv6, budget)
+    }
+}
+
+struct MixedInlet: StreamHandler {
+    ctx: IngressContext
+    policy: MixedPolicy
+    fn handle(self, stream: Stream) -> ServeAction {
+        return session.serveContext(self.ctx, stream, self.policy)
+    }
+}
+
+struct MixedSingle: StreamHandler {
+    settings: Config
+    policy: MixedPolicy
+    fn handle(self, stream: Stream) -> ServeAction {
+        return session.serveSettings(self.settings, stream, self.policy)
     }
 }
 
@@ -100,10 +197,52 @@ fn readTrust(host: str, path: str) -> Vec[byte] ! int {
     return encoded
 }
 
+fn runMixed(settings: sink Config) -> int {
+    if !settings.routing.namedUpstreams || !route.hasTls(settings.routing) {
+        eprintln("mixed TLS requires explicit named TLS outbounds")
+        return 2
+    }
+    // Every configured TLS CA is validated before any listener exists;
+    // the immutable table is positional, exactly the same as RoutePlan.
+    var entries: Vec[Vec[byte]] = []
+    for i in 0..settings.routing.upstreams.len() {
+        let hop: &Upstream = &settings.routing.upstreams[i]
+        var encoded: Vec[byte] = []
+        if hop.tlsName.len() != 0 || hop.tlsCa.len() != 0 {
+            encoded = readTrust(hop.tlsName, hop.tlsCa) catch code { return code }
+            if !tls_transport.checkConfig(encoded) {
+                eprintln("TLS CA or identity invalid")
+                return 2
+            }
+        }
+        entries.push(encoded)
+    }
+    let trust = Arc(TrustTable{entries: entries})
+    if settings.inbounds.len() == 0 {
+        let ready = startup.prepare(settings) catch code { return code }
+        return startup.serve(ready, MixedSingle{settings: settings, policy: MixedPolicy{trust: trust}})
+    }
+    let shared = Arc(settings)
+    let state = Arc(Mutex(IngressState{}))
+    var handlers: Vec[MixedInlet] = []
+    for i in 0..shared.inbounds.len() {
+        handlers.push(MixedInlet{ctx: IngressContext{shared: shared.clone(), state: state.clone(), index: i},
+                policy: MixedPolicy{trust: trust.clone()}})
+    }
+    return multi_startup.serveWith[MixedInlet](shared, handlers, state)
+}
+
 fn run() -> int {
     let argv = os.args()
-    let usage = "usage: yavo-proxy-tls --config FILE --tls-name DNS_NAME --tls-ca RELATIVE_CA_PEM\n"
+    let usage = "usage: yavo-proxy-tls --config FILE --tls-name DNS_NAME --tls-ca RELATIVE_CA_PEM\n       yavo-proxy-tls --config FILE\n"
     if args.isHelp(argv) { return args.writeHelp(usage) }
+    if argv.len() == 3 && argv[1] == "--config" && argv[2].len() != 0 && !argv[2].startsWith("-") {
+        let settings = config.load(argv[2]) catch e {
+            eprintln(format("config: ${e.code} at byte ${e.offset}"))
+            return 2
+        }
+        return runMixed(settings)
+    }
     if argv.len() != 7 || argv[1] != "--config" || argv[3] != "--tls-name" || argv[5] != "--tls-ca" ||
         argv[2].len() == 0 || argv[2].startsWith("-") || !route.validHostname(argv[4]) ||
         argv[6].len() == 0 || argv[6].startsWith("-") {

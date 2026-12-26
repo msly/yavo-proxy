@@ -14,10 +14,13 @@ SPECS = {
     "tls_udp_v2_reject": ("udp2-reject-release.json", "udp2-reject-san.json", 1),
     "tls_inbounds_reject": ("inbounds-reject-release.json", "inbounds-reject-san.json", 1),
     "tls_outbounds_reject": ("outbounds-reject-release.json", "outbounds-reject-san.json", 2),
+    "tls_mixed_loopback": ("mixed-release.json", "mixed-san.json", 4),
 }
 BASE_CASE_SHA256 = "db86b171719a043cec721a43834a77f59533f30c6f9019511c9448402736cc9a"
 NEW_CASE_SHA256 = "307d62adb5b0a56fefde823913743ff054a362d8136d3b5ed153a96669b7ba8e"
-CASE_SHA256 = "c4411c6376d59d34db37918586c8e9406c31d34b6e2ebf1a774eb26358c7a8bd"
+P21_CASE_SHA256 = "c4411c6376d59d34db37918586c8e9406c31d34b6e2ebf1a774eb26358c7a8bd"
+MIXED_CASE_SHA256 = "388da4a22ce045d595ce09d18209d1a6be621aad1c049f668514a30712dc7120"
+CASE_SHA256 = "a90683f5e998f3b90c0a8d001b30726c018f1e97096c933e317cdc48dfc53f11"
 COUNT = sum(v[2] for v in SPECS.values())
 
 
@@ -43,8 +46,10 @@ def validate_cases(cases):
         len(cases[s]) == spec[2] and len(set(cases[s])) == spec[2] and
         all(isinstance(name, str) for name in cases[s])
         for s, spec in SPECS.items()), "incomplete TLS suite inventory")
-    require(case_hash({k:v for k,v in cases.items() if k!="tls_outbounds_reject"}) == BASE_CASE_SHA256 and
+    require(case_hash({k:v for k,v in cases.items() if k not in ("tls_outbounds_reject","tls_mixed_loopback")}) == BASE_CASE_SHA256 and
             case_hash({"tls_outbounds_reject":cases["tls_outbounds_reject"]}) == NEW_CASE_SHA256 and
+            case_hash({k:v for k,v in cases.items() if k!="tls_mixed_loopback"}) == P21_CASE_SHA256 and
+            case_hash({"tls_mixed_loopback":cases["tls_mixed_loopback"]}) == MIXED_CASE_SHA256 and
             case_hash(cases) == CASE_SHA256, "TLS case names or order drift")
 
 

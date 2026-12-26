@@ -108,7 +108,15 @@ pub fn resolve(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> int !
 
 pub fn connect(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> Tunnel ! tcp.Error {
     let selected = try resolve(routing, index, dnsIndex, end)
+    return connectResolved(routing, selected, end)
+}
+
+// Same numeric identity already chosen by the authorized resolver. The
+// clear transport must never accept a TLS-marked route.
+pub fn connectResolved(routing: RoutePlan, selected: int, end: int) -> Tunnel ! tcp.Error {
+    if selected < 1 || selected > routing.targets.len() { return err(.InvalidArgument) }
     let target = routing.targets[selected - 1]
+    if route.targetTls(routing, target) { return err(.InvalidArgument) }
     if target.port < 1 || target.port > 65535 { return err(.InvalidArgument) }
     if target.ip == 0 {
         if !routing.ipv6 || !ip6.valid(route.address6(target)) { return err(.InvalidArgument) }

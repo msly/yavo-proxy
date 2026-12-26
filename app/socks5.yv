@@ -192,7 +192,7 @@ pub interface SocksPolicy {
     fn socks(self, client: Stream, routing: RoutePlan, decision: Decision, budget: Budget)
 }
 
-fn serveStartWith[P: SocksPolicy](client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, udpEnabled: bool,
+pub fn serveStartWith[P: SocksPolicy](client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, udpEnabled: bool,
     udpTargets: []Target, credentials: Credentials, policy: P, first: int) {
     let end = budget.handshakeEnd
     var version = first
@@ -275,25 +275,33 @@ pub fn serveOneWith[P: SocksPolicy](client: Stream, allowed: []int, routing: Rou
     serveStartWith(client, allowed, routing, budget, udpEnabled, routing.udpTargets, credentials, policy, -1)
 }
 
-struct PlainSocks: SocksPolicy {
+// Shared clear-transport success path; a TLS policy can call this for a
+// target it has already resolved without issuing a second DNS query.
+pub fn servePlainResolved(client: Stream, routing: RoutePlan, selected: int, budget: Budget) {
+    let end = budget.handshakeEnd
+    let tunnel = outbound.connectResolved(routing, selected, end) catch _ {
+        fail(client, 1)
+        return
+    }
+    let response = tunnelReply(tunnel, routing.ipv6) catch _ {
+        fail(client, 1)
+        return
+    }
+    let replyMs = relay.remaining(end) catch _ {
+        fail(client, 1)
+        return
+    }
+    net.write(client, response, replyMs) catch _ { return }
+    let _ = relay.exchangeSession(client, tunnel.peer, budget)
+}
+
+pub struct PlainSocks: SocksPolicy {
     fn socks(self, client: Stream, routing: RoutePlan, decision: Decision, budget: Budget) {
-        let end = budget.handshakeEnd
-        // A selected upstream must fully accept the CONNECT before we reply.
-        // A direct dial is never a fallback after a failed upstream handshake.
-        let tunnel = outbound.connect(routing, decision.targetIndex, decision.dnsIndex, end) catch _ {
+        let selected = outbound.resolve(routing, decision.targetIndex, decision.dnsIndex, budget.handshakeEnd) catch _ {
             fail(client, 1)
             return
         }
-        let response = tunnelReply(tunnel, routing.ipv6) catch _ {
-            fail(client, 1)
-            return
-        }
-        let replyMs = relay.remaining(end) catch _ {
-            fail(client, 1)
-            return
-        }
-        net.write(client, response, replyMs) catch _ { return }
-        let _ = relay.exchangeSession(client, tunnel.peer, budget)
+        servePlainResolved(client, routing, selected, budget)
     }
 }
 

@@ -72,6 +72,7 @@ def main(a):
       "yavo-proxy-tls":binpath.read_bytes(),
       "README.md":(ROOT/"native/README.md").read_bytes(),
       "tls-upstream.json":(ROOT/"configs/tls-upstream.json").read_bytes(),
+      "tls-mixed.json":(ROOT/"configs/tls-mixed.json").read_bytes(),
       "LICENSE-NOTICE.txt":(ROOT/"LICENSE-NOTICE.txt").read_bytes()+b"\nTLS candidate: statically linked OpenSSL/zlib/zstd; local copyright records and referenced common license texts are in licenses/. The original ordinary-package dependency statement does not describe this separate TLS profile.\n",
       "LICENSE-YAVO.txt":(a.compiler_source/"LICENSE").read_bytes(),
       "TLS-LOCK.json":(a.build/"dependency-lock.json").read_bytes(),

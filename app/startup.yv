@@ -1,4 +1,4 @@
-use std/{io, net, netserve, tcp}
+use std/{io, net, netserve, sync, tcp}
 use config
 use route
 use ip6
@@ -15,6 +15,14 @@ fn createServer(dispatch: int, workers: int, waiting: int) -> Server ! tcp.Error
 }
 
 pub fn prepareParts(settings: Config, listen6: bool, port: int, workers: int, waiting: int) -> Startup ! int {
+    return prepareBound(settings.routing, settings.maxDispatchMs, listen6, port, workers, waiting)
+}
+
+pub fn preparePartsShared(settings: Arc[Config], listen6: bool, port: int, workers: int, waiting: int) -> Startup ! int {
+    return prepareBound(settings.routing, settings.maxDispatchMs, listen6, port, workers, waiting)
+}
+
+fn prepareBound(routing: RoutePlan, dispatch: int, listen6: bool, port: int, workers: int, waiting: int) -> Startup ! int {
     var listenIp = "127.0.0.1"
     if listen6 { listenIp = "::1" }
     let listener = net.bind(Endpoint{ip: listenIp.toString(), port: port}) catch _ {
@@ -25,13 +33,13 @@ pub fn prepareParts(settings: Config, listen6: bool, port: int, workers: int, wa
         eprintln("listener port unavailable")
         return err(1)
     }
-    var selfTarget = route.targetIndex(settings.routing.targets, route.loopbackIp(), bound)
-    if listen6 { selfTarget = route.targetIndex6(settings.routing.targets, ip6.loopback(), bound) }
-    if selfTarget != 0 || route.hasUpstreamPort(settings.routing, bound) || settings.routing.dnsPort == bound {
+    var selfTarget = route.targetIndex(routing.targets, route.loopbackIp(), bound)
+    if listen6 { selfTarget = route.targetIndex6(routing.targets, ip6.loopback(), bound) }
+    if selfTarget != 0 || route.hasUpstreamPort(routing, bound) || routing.dnsPort == bound {
         eprintln("upstream must not be the listener")
         return err(2)
     }
-    let server = createServer(settings.maxDispatchMs, workers, waiting) catch _ {
+    let server = createServer(dispatch, workers, waiting) catch _ {
         eprintln("server setup failed")
         return err(1)
     }

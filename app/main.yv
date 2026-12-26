@@ -58,6 +58,10 @@ fn run() -> int {
 }
 
 fn serve(settings: sink Config) -> int {
+    if route.hasTls(settings.routing) {
+        eprintln("TLS outbounds require yavo-proxy-tls --config FILE")
+        return 2
+    }
     if settings.inbounds.len() != 0 { return multi_startup.serve(settings) }
     let ready = startup.prepare(settings) catch code { return code }
     let handler = Handler{settings: settings}

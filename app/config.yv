@@ -149,8 +149,12 @@ fn outboundName(name: str) -> bool {
     return true
 }
 
-fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target) -> Upstream ! ConfigError {
-    let keys = ["name".toString(), "ip".toString(), "port".toString()]
+fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target, named: bool) -> Upstream ! ConfigError {
+    var keys: Vec[String] = ["name".toString(), "ip".toString(), "port".toString()]
+    if named {
+        keys.push("tlsName".toString())
+        keys.push("tlsCa".toString())
+    }
     let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
         return err(issue(e.code, span.start + e.offset))
     }
@@ -167,6 +171,18 @@ fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target) -> Up
     let port = try numberAt(text, portPos.start, portPos.end, 1, 65535)
     if port == listen || route.targetIndex(allowed, route.loopbackIp(), port) != 0 {
         return err(issue("upstream-port-conflict", portPos.start))
+    }
+    if named {
+        if (parts[3].start < 0) != (parts[4].start < 0) { return err(issue("upstream-tls-pair", span.start)) }
+        if parts[3].start >= 0 {
+            let n = absoluteSpan(span, parts[3])
+            let ca = absoluteSpan(span, parts[4])
+            let tlsName = try stringAt(text, n)
+            let tlsCa = try stringAt(text, ca)
+            if !route.validHostname(tlsName) { return err(issue("upstream-tls-name", n.start)) }
+            if tlsCa.len() == 0 || tlsCa.len() > 1024 || tlsCa.startsWith("-") { return err(issue("upstream-tls-ca", ca.start)) }
+            return Upstream{name: name, port: port, tlsName: tlsName, tlsCa: tlsCa}
+        }
     }
     return Upstream{name: name, port: port}
 }
@@ -202,7 +218,7 @@ fn parseUpstreams(text: str, span: JsonSpan, listen: int, targets: []Target) -> 
     loop {
         if entries.len() >= 4 { return err(issue("too-many-upstreams", start)) }
         let stop = entryEnd(text, start, end)
-        let item = try upstreamSpec(text, JsonSpan{start: start, end: stop}, listen, targets)
+        let item = try upstreamSpec(text, JsonSpan{start: start, end: stop}, listen, targets, true)
         // New named configuration reserves direct in all ASCII spellings.
         // Keep the old singular field's original case-sensitive grammar.
         if route.sameAscii(item.name, "direct") { return err(issue("upstream-name", start)) }
@@ -236,7 +252,7 @@ fn routePlan(text: str, upstream: JsonSpan, upstreams: JsonSpan, mapping: JsonSp
         return plan
     }
     if upstream.start >= 0 {
-        let spec = try upstreamSpec(text, upstream, listen, plan.targets)
+        let spec = try upstreamSpec(text, upstream, listen, plan.targets, false)
         plan.upstreamPort = spec.port
         plan.upstreams.push(spec)
     } else if upstreams.start >= 0 {

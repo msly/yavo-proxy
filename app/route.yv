@@ -218,6 +218,21 @@ pub struct HostAlias {
 pub struct Upstream {
     name: String
     port: int
+    tlsName: String = ""
+    tlsCa: String = ""
+}
+
+pub fn hasTls(plan: RoutePlan) -> bool {
+    for i in 0..plan.upstreams.len() {
+        if plan.upstreams[i].tlsName.len() != 0 || plan.upstreams[i].tlsCa.len() != 0 { return true }
+    }
+    return false
+}
+
+pub fn targetTls(plan: RoutePlan, target: Target) -> bool {
+    if target.upstreamIndex < 1 || target.upstreamIndex > plan.upstreams.len() { return false }
+    let hop: &Upstream = &plan.upstreams[target.upstreamIndex - 1]
+    return hop.tlsName.len() != 0 || hop.tlsCa.len() != 0
 }
 
 // Both config versions normalize to the same exact endpoint table. The

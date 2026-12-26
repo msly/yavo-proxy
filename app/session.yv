@@ -127,31 +127,45 @@ fn dispatchHttp[P: HttpPolicy](client: Stream, allowed: []int, routing: RoutePla
     policy.http(client, routing, decision, early, budget, forwardEnabled)
 }
 
-struct PlainHttp: HttpPolicy {
+pub fn servePlainResolved(client: Stream, routing: RoutePlan, selected: int, decision: protocol.Decision,
+    early: []byte, budget: Budget, forwardEnabled: bool) {
+    let end = budget.handshakeEnd
+    let tunnel = outbound.connectResolved(routing, selected, end) catch e {
+        reject(client, gatewayError(e), forwardEnabled)
+        return
+    }
+    if decision.forward {
+        let code = forwardHttp(client, tunnel.peer, decision, end)
+        if code != 0 { reject(client, code, forwardEnabled) }
+        return
+    }
+    let replyMs = relay.remaining(end) catch _ {
+        reject(client, 504, forwardEnabled)
+        return
+    }
+    textReply(client, "HTTP/1.1 200 Connection Established\r\n\r\n", replyMs) catch _ { return }
+    if early.len() > 0 {
+        let writeMs = relay.remaining(end) catch _ { return }
+        net.write(tunnel.peer, early, writeMs) catch _ { return }
+    }
+    let _ = relay.exchangeSession(client, tunnel.peer, budget)
+}
+
+pub struct PlainPolicy: HttpPolicy + SocksPolicy {
     fn http(self, client: Stream, routing: RoutePlan, decision: protocol.Decision, early: []byte,
         budget: Budget, forwardEnabled: bool) {
-        let end = budget.handshakeEnd
-        // Never build a dial target from untrusted HTTP text. Both paths use the
-        // actual authorized numeric target and fully accepted upstream handshake.
-        let tunnel = outbound.connect(routing, decision.targetIndex, decision.dnsIndex, end) catch e {
+        let selected = outbound.resolve(routing, decision.targetIndex, decision.dnsIndex, budget.handshakeEnd) catch e {
             reject(client, gatewayError(e), forwardEnabled)
             return
         }
-        if decision.forward {
-            let code = forwardHttp(client, tunnel.peer, decision, end)
-            if code != 0 { reject(client, code, forwardEnabled) }
+        servePlainResolved(client, routing, selected, decision, early, budget, forwardEnabled)
+    }
+    fn socks(self, client: Stream, routing: RoutePlan, decision: socks5.Decision, budget: Budget) {
+        let selected = outbound.resolve(routing, decision.targetIndex, decision.dnsIndex, budget.handshakeEnd) catch _ {
+            socks5.fail(client, 1)
             return
         }
-        let replyMs = relay.remaining(end) catch _ {
-            reject(client, 504, forwardEnabled)
-            return
-        }
-        textReply(client, "HTTP/1.1 200 Connection Established\r\n\r\n", replyMs) catch _ { return }
-        if early.len() > 0 {
-            let writeMs = relay.remaining(end) catch _ { return }
-            net.write(tunnel.peer, early, writeMs) catch _ { return }
-        }
-        let _ = relay.exchangeSession(client, tunnel.peer, budget)
+        socks5.servePlainResolved(client, routing, selected, budget)
     }
 }
 
@@ -208,47 +222,57 @@ pub struct IngressState {
     failureIo: int = -1
 }
 
-pub struct MultiHandler: StreamHandler {
+pub struct IngressContext {
     shared: Arc[Config]
     state: Arc[Mutex[IngressState]]
     index: int
+}
 
-    fn handle(self, stream: Stream) -> ServeAction {
-        // Once a sibling reports failure, queued streams are dropped
-        // instead of beginning another session. Active handlers keep
-        // their original finite budget; no unsafe forced cancellation.
-        with g = self.state.lock() {
-            if g.stopping { return .Stop }
-        }
-        let inlet: &Inbound = &self.shared.inbounds[self.index]
-        let budget = makeBudget(self.shared.timeoutMs, self.shared.tcpMaxSessionMs, self.shared.tcpIdleMs)
-        var first = -1
-        var socks = inlet.mode == .Socks
-        if inlet.mode == .Mixed {
-            let prefix = relay.readExact(stream, 1, budget.handshakeEnd) catch _ { return .Continue }
-            first = int(prefix[0])
-            socks = first == 5
-        }
-        if socks {
-            socks5.serveInbound(stream, self.shared.targetPorts, self.shared.routing, budget,
-                inlet.udpAssociate, inlet.udpTargets, self.shared.credentials, first)
-        } else {
-            serveStartWith(stream, self.shared.targetPorts, self.shared.routing, budget,
-                inlet.httpForward, self.shared.credentials, PlainHttp{}, first)
-        }
-        return .Continue
+// The policy is statically dispatched. Only immutable config and the
+// common stop flag are shared; the transport owner stays within a session.
+pub fn serveContext[P: HttpPolicy + SocksPolicy](ctx: IngressContext, stream: Stream, policy: P) -> ServeAction {
+    with g = ctx.state.lock() {
+        if g.stopping { return .Stop }
     }
+    let inlet: &Inbound = &ctx.shared.inbounds[ctx.index]
+    let budget = makeBudget(ctx.shared.timeoutMs, ctx.shared.tcpMaxSessionMs, ctx.shared.tcpIdleMs)
+    var first = -1
+    var socks = inlet.mode == .Socks
+    if inlet.mode == .Mixed {
+        let prefix = relay.readExact(stream, 1, budget.handshakeEnd) catch _ { return .Continue }
+        first = int(prefix[0])
+        socks = first == 5
+    }
+    if socks {
+        socks5.serveStartWith(stream, ctx.shared.targetPorts, ctx.shared.routing, budget,
+            inlet.udpAssociate, inlet.udpTargets, ctx.shared.credentials, policy, first)
+    } else {
+        serveStartWith(stream, ctx.shared.targetPorts, ctx.shared.routing, budget,
+            inlet.httpForward, ctx.shared.credentials, policy, first)
+    }
+    return .Continue
+}
+
+pub struct MultiHandler: StreamHandler {
+    ctx: IngressContext
+    fn handle(self, stream: Stream) -> ServeAction {
+        return serveContext(self.ctx, stream, PlainPolicy{})
+    }
+}
+
+pub fn serveSettings[P: HttpPolicy + SocksPolicy](settings: Config, stream: Stream, policy: P) -> ServeAction {
+    let budget = makeBudget(settings.timeoutMs, settings.tcpMaxSessionMs, settings.tcpIdleMs)
+    if settings.socks {
+        socks5.serveOneWith(stream, settings.targetPorts, settings.routing, budget, settings.udpAssociate, settings.credentials, policy)
+    } else {
+        serveOneWith(stream, settings.targetPorts, settings.routing, budget, settings.httpForward, settings.credentials, policy)
+    }
+    return .Continue
 }
 
 pub struct Handler: StreamHandler {
     settings: Config
     fn handle(self, stream: Stream) -> ServeAction {
-        let budget = makeBudget(self.settings.timeoutMs, self.settings.tcpMaxSessionMs, self.settings.tcpIdleMs)
-        if self.settings.socks {
-            socks5.serveOne(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.udpAssociate, self.settings.credentials)
-        } else {
-            serveOneWith(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.httpForward, self.settings.credentials, PlainHttp{})
-        }
-        return .Continue
+        return serveSettings(self.settings, stream, PlainPolicy{})
     }
 }

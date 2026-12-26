@@ -14,7 +14,7 @@ from importlib import import_module
 tls_gate=import_module("verify-tls-receipts")
 
 ROOT=Path(__file__).resolve().parents[1]
-MEMBERS={"yavo-proxy-tls","README.md","tls-upstream.json","LICENSE-NOTICE.txt","LICENSE-YAVO.txt",
+MEMBERS={"yavo-proxy-tls","README.md","tls-upstream.json","tls-mixed.json","LICENSE-NOTICE.txt","LICENSE-YAVO.txt",
          "TLS-LOCK.json","BUILD-INFO.json","TEST-RECEIPT.json","SBOM.json","ELF-DEPENDENCIES.txt","SHA256SUMS",
          "licenses/libssl-dev/copyright","licenses/zlib1g-dev/copyright","licenses/libzstd-dev/copyright",
          "licenses/common/Apache-2.0","licenses/common/Artistic","licenses/common/GPL-1","licenses/common/GPL-2"}
