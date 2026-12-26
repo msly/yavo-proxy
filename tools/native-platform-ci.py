@@ -26,7 +26,7 @@ PIN='bd761b564bec48729dc22a3157fea4eb7ac9fa0b'
 TREE='1db7b32e82cc1626daa22dbb333dbf6e56cc99cc'
 CASE_SHA='7f3034ffbe1d181ee438bd48e94b50086608c2c1fa8d9591a845a65f914ffd3e'
 TESTS=sorted('protocol socks5 config relay udp_assoc routes session_policy host_alias http_forward dns endpoint auth ip6 dns6 udp_v2 inbounds outbounds route_rules udp_external'.split())
-TESTS=[x+'_test.yv' for x in TESTS]
+TESTS=sorted(x+'_test.yv' for x in TESTS)
 PLATFORMS={
  'windows-x86_64':dict(system='Windows',machine=('amd64','x86_64'),host='x86_64-windows',target='x86_64-windows-gnu',exe='.exe'),
  'macos-arm64':dict(system='Darwin',machine=('arm64','aarch64'),host='aarch64-macos',target='aarch64-macos',exe=''),
