@@ -40,10 +40,10 @@ fn main() {
     assert(!route.validHostname("127.0.0.1") && !route.validHostname("0x7f.0x0.0x0.0x1"))
     assert(!route.validHostname("xn--test.test") && !route.validHostname("雪.test"))
     assert(!route.validHostname("bad..test") && !route.validHostname("bad-.test") && !route.validHostname("single"))
-    let http = protocol.checkHead(head("DOCS.TEST:443", "docs.test:443"), c.targetPorts, c.routing)
+    let http = protocol.checkHead(head("DOCS.TEST:443", "docs.test:443"), c.targetPorts, c.routing, false)
     assert(http.code == 200 && http.port == 1234)
-    assert(protocol.checkHead(head("docs.test:443", "127.0.0.1:1234"), c.targetPorts, c.routing).code == 403)
-    assert(protocol.checkHead(head("docs.test:443", "docs.test:8443"), c.targetPorts, c.routing).code == 403)
+    assert(protocol.checkHead(head("docs.test:443", "127.0.0.1:1234"), c.targetPorts, c.routing, false).code == 403)
+    assert(protocol.checkHead(head("docs.test:443", "docs.test:8443"), c.targetPorts, c.routing, false).code == 403)
     let h: Vec[byte] = [5, 1, 0, 3]
     let s = socks5.requestCode(h, address("dOcS.tEsT", 8443), c.targetPorts, c.routing)
     assert(s.code == 0 && s.port == 4321)

@@ -1,0 +1,60 @@
+use config
+use route
+use protocol
+
+fn doc(extra: str) -> String {
+    return format("{\"version\":1,\"protocol\":\"http\",\"listenPort\":0,\"timeoutMs\":1000,\"targetIp\":\"127.0.0.1\",\"targetPorts\":[1234]${extra}}")
+}
+
+fn request(uri: str, host: str, extra: str) -> String {
+    return format("GET ${uri} HTTP/1.1\r\nHost: ${host}\r\n${extra}\r\n")
+}
+
+fn responseDenied(head: str) -> bool {
+    if let value = protocol.responseHead(head, false) { return false }
+    return true
+}
+
+fn main() {
+    let old = config.parse(doc("")) catch _ { panic("legacy config") }
+    let c = config.parse(doc(",\"httpForward\":true,\"hostAliases\":{\"1234\":\"docs.test:80\"}")) catch _ { panic("forward config") }
+    assert(!old.httpForward && c.httpForward)
+    let raw = request("http://DOCS.TEST/a%2Fb?q=%20+&x=1", "docs.test:80",
+        "Proxy-Authorization: removed\r\nX-Hop: hidden\r\nConnection: Keep-Alive, X-Hop\r\nContent-Length: 0\r\nAccept: text/plain\r\n")
+    assert(protocol.checkHead(raw, c.targetPorts, c.routing, false).code == 405)
+    let d = protocol.checkHead(raw, c.targetPorts, c.routing, true)
+    assert(d.code == 200 && d.forward && !d.headOnly && d.port == 1234)
+    assert(d.request == "GET /a%2Fb?q=%20+&x=1 HTTP/1.1\r\nHost: DOCS.TEST\r\nAccept: text/plain\r\nVia: 1.1 yavo-proxy\r\nConnection: close\r\n\r\n")
+    let q = protocol.checkHead(request("http://docs.test?x=1", "DOCS.TEST", ""), c.targetPorts, c.routing, true)
+    assert(q.code == 200 && q.request.startsWith("GET /?x=1 HTTP/1.1\r\nHost: docs.test\r\n"))
+    let h = protocol.checkHead("HEAD http://127.0.0.1:1234 HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n", c.targetPorts, c.routing, true)
+    assert(h.code == 200 && h.forward && h.headOnly && h.request.startsWith("HEAD / HTTP/1.1"))
+    assert(protocol.checkHead(request("http://docs.test:80/a", "docs.test:81", ""), c.targetPorts, c.routing, true).code == 403)
+    assert(protocol.checkHead(request("http://other.test:1234/a", "other.test:1234", ""), c.targetPorts, c.routing, true).code == 403)
+    assert(protocol.checkHead(request("http://docs.test/a", "docs.test", "Content-Length: 0\r\nContent-Length: 0\r\n"), c.targetPorts, c.routing, true).code == 400)
+    assert(protocol.checkHead(request("http://docs.test/a", "docs.test", "Connection: Content-Length\r\nContent-Length: 1\r\n"), c.targetPorts, c.routing, true).code == 400)
+    assert(protocol.checkHead(request("http://docs.test/a", "docs.test", "Connection: Host\r\n"), c.targetPorts, c.routing, true).code == 400)
+    assert(protocol.checkHead(request("http://docs.test/a%0d%0a", "docs.test", ""), c.targetPorts, c.routing, true).code == 400)
+    assert(protocol.checkHead(request("http://user@docs.test/a", "docs.test", ""), c.targetPorts, c.routing, true).code == 400)
+    assert(protocol.checkHead(request("http://docs.test/a#b", "docs.test", ""), c.targetPorts, c.routing, true).code == 400)
+    assert(protocol.checkHead(request("http://docs.test/a", "docs.test", "Transfer-Encoding: chunked\r\n"), c.targetPorts, c.routing, true).code == 400)
+    assert(protocol.checkHead(request("http://docs.test/a", "docs.test", "Expect: 100-continue\r\n"), c.targetPorts, c.routing, true).code == 400)
+    if let response = protocol.responseHead("HTTP/1.1 200 OK\r\nContent-Length: 17\r\nX-Hop: remove\r\nConnection: X-Hop, keep-alive\r\nX-End: keep\r\n\r\n", false) {
+        assert(response.length == 17 && response.wire == "HTTP/1.1 200 OK\r\nContent-Length: 17\r\nX-End: keep\r\nVia: 1.1 yavo-proxy\r\nConnection: close\r\n\r\n")
+    } else { assert(false) }
+    if let close = protocol.responseHead("HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n", false) {
+        assert(close.length == -1 && close.wire.contains("Via: 1.0 yavo-proxy"))
+    } else { assert(false) }
+    if let headOnly = protocol.responseHead("HTTP/1.1 200 OK\r\nContent-Length: 999999999999999999\r\n\r\n", true) {
+        assert(headOnly.length == 0 && headOnly.wire.contains("Content-Length: 999999999999999999"))
+    } else { assert(false) }
+    if let noBody = protocol.responseHead("HTTP/1.1 204 No Content\r\n\r\n", false) {
+        assert(noBody.length == 0)
+    } else { assert(false) }
+    assert(responseDenied("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"))
+    assert(responseDenied("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"))
+    assert(responseDenied("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n"))
+    assert(responseDenied("HTTP/1.1 200 OK\r\nContent-Length: 9999999999999999999\r\n\r\n"))
+    assert(responseDenied("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: content-length\r\n\r\n"))
+    println("HTTP forward absolute-form, filtered headers and limited response framing passed")
+}

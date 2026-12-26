@@ -13,7 +13,7 @@ fn textReply(client: Stream, text: str, ms: int) -> () ! tcp.Error {
     return net.write(client, bytes, ms)
 }
 
-fn reject(client: Stream, code: int) {
+fn reject(client: Stream, code: int, forwardEnabled: bool) {
     var reason = "400 Bad Request"
     if code == 403 { reason = "403 Forbidden" }
     if code == 405 { reason = "405 Method Not Allowed" }
@@ -22,33 +22,114 @@ fn reject(client: Stream, code: int) {
     if code == 502 { reason = "502 Bad Gateway" }
     if code == 504 { reason = "504 Gateway Timeout" }
     var response = format("HTTP/1.1 ${reason}\r\n")
-    if code == 405 { response.push("Allow: CONNECT\r\n") }
+    if code == 405 {
+        if forwardEnabled { response.push("Allow: CONNECT, GET, HEAD\r\n") } else { response.push("Allow: CONNECT\r\n") }
+    }
     response.push("Connection: close\r\nContent-Length: 0\r\n\r\n")
-    // A best-effort bounded diagnostic only; never send HTTP after a 200.
+    // A best-effort bounded diagnostic only; never send another HTTP
+    // status after any success head or partial origin response was written.
     let _ = textReply(client, response, 100)
 }
 
-fn connectTunnel(client: Stream, allowed: []int, routing: RoutePlan, head: sink Vec[byte],
-    early: []byte, budget: Budget) {
+fn gatewayError(e: tcp.Error) -> int {
+    match e {
+        .Timeout => return 504
+        _ => return 502
+    }
+    return 502
+}
+
+// Returning nonzero is permitted only before attempting the first response
+// write to the client. A failed write may already contain a prefix; no retry
+// or synthetic second status is safe then.
+fn responseBody(client: Stream, peer: Stream, head: sink Vec[byte], early: []byte, headOnly: bool, end: int) -> int {
+    let text = String.fromUtf8(head) catch _ { return 502 }
+    let plan = protocol.responseHead(text, headOnly) ?? return 502
+    if plan.length >= 0 && early.len() > plan.length { return 502 }
+    let replyMs = relay.remaining(end) catch _ { return 504 }
+    textReply(client, plan.wire, replyMs) catch _ { return 0 }
+    if early.len() != 0 {
+        let ms = relay.remaining(end) catch _ { return 0 }
+        net.write(client, early, ms) catch _ { return 0 }
+    }
+    var left = plan.length
+    if left >= 0 { left -= early.len() }
+    var bytes: Vec[byte] = []
+    bytes.reserve(8192)
+    // Content-Length: read only the declared remaining bytes. No-body
+    // statuses and HEAD stop immediately. Close-delimited bodies stream
+    // until EOF or absolute session budget, without an unbounded buffer.
+    while left != 0 {
+        var limit = 8192
+        if left > 0 && left < limit { limit = left }
+        let readMs = relay.remaining(end) catch _ { return 0 }
+        let n = net.readInto(peer, &bytes, limit, readMs) catch _ { return 0 }
+        if n == 0 { return 0 }
+        let writeMs = relay.remaining(end) catch _ { return 0 }
+        net.write(client, bytes, writeMs) catch _ { return 0 }
+        if left > 0 { left -= n }
+    }
+    return 0
+}
+
+fn forwardHttp(client: Stream, peer: Stream, decision: protocol.Decision, end: int) -> int {
+    let writeMs = relay.remaining(end) catch _ { return 504 }
+    textReply(peer, decision.request, writeMs) catch e { return gatewayError(e) }
+    // Only the one reconstructed bodyless request ever enters this socket.
+    // Client bytes after its head are never read/transmitted, and the peer
+    // gets a FIN; no client->origin relay, pipeline or CONNECT at this stage.
+    net.shutdownWrite(peer) catch _ { return 502 }
+    var head: Vec[byte] = []
+    var part: Vec[byte] = []
+    part.reserve(8192)
+    while head.len() < protocol.responseHeadLimit() {
+        let ms = relay.remaining(end) catch _ { return 504 }
+        let n = net.readInto(peer, &part, 8192, ms) catch e { return gatewayError(e) }
+        if n == 0 { return 502 }
+        for i in 0..n {
+            head.push(part[i])
+            let k = head.len()
+            if k >= 4 && head[k - 4] == 13 && head[k - 3] == 10 &&
+                head[k - 2] == 13 && head[k - 1] == 10 {
+                return responseBody(client, peer, take(&head), part[i + 1..n], decision.headOnly, end)
+            }
+            if k >= protocol.responseHeadLimit() { return 502 }
+        }
+    }
+    return 502
+}
+
+fn dispatchHttp(client: Stream, allowed: []int, routing: RoutePlan, head: sink Vec[byte],
+    early: []byte, budget: Budget, forwardEnabled: bool) {
     let end = budget.handshakeEnd
     let request = String.fromUtf8(head) catch _ {
-        reject(client, 400)
+        reject(client, 400, forwardEnabled)
         return
     }
-    let decision = protocol.checkHead(request, allowed, routing)
+    let decision = protocol.checkHead(request, allowed, routing, forwardEnabled)
     if decision.code != 200 {
-        reject(client, decision.code)
+        reject(client, decision.code, forwardEnabled)
         return
     }
-
-    // Never build a dial target from untrusted HTTP bytes. The shared
-    // outbound path completes the selected upstream handshake first.
+    // A coalesced suffix is a request-body/pipeline violation for forward
+    // mode. Refuse before dialing. Later data remains unread, never sent.
+    if decision.forward && early.len() > 0 {
+        reject(client, 400, forwardEnabled)
+        return
+    }
+    // Never build a dial target from untrusted HTTP text. Both paths use the
+    // actual authorized numeric target and fully accepted upstream handshake.
     let tunnel = outbound.connect(allowed, routing, decision.port, end) catch e {
-        match e { .Timeout => reject(client, 504), _ => reject(client, 502) }
+        reject(client, gatewayError(e), forwardEnabled)
+        return
+    }
+    if decision.forward {
+        let code = forwardHttp(client, tunnel.peer, decision, end)
+        if code != 0 { reject(client, code, forwardEnabled) }
         return
     }
     let replyMs = relay.remaining(end) catch _ {
-        reject(client, 504)
+        reject(client, 504, forwardEnabled)
         return
     }
     textReply(client, "HTTP/1.1 200 Connection Established\r\n\r\n", replyMs) catch _ { return }
@@ -59,22 +140,22 @@ fn connectTunnel(client: Stream, allowed: []int, routing: RoutePlan, head: sink 
     let _ = relay.exchangeSession(client, tunnel.peer, budget)
 }
 
-fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget) {
+fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, forwardEnabled: bool) {
     let end = budget.handshakeEnd
     var head: Vec[byte] = []
     var part: Vec[byte] = []
     part.reserve(512)
     while head.len() < protocol.headLimit() {
         let ms = relay.remaining(end) catch _ {
-            reject(client, 408)
+            reject(client, 408, forwardEnabled)
             return
         }
         let n = net.readInto(client, &part, 512, ms) catch e {
-            match e { .Timeout => reject(client, 408), _ => {} }
+            match e { .Timeout => reject(client, 408, forwardEnabled), _ => {} }
             return
         }
         if n == 0 {
-            reject(client, 400)
+            reject(client, 400, forwardEnabled)
             return
         }
         for i in 0..n {
@@ -82,11 +163,11 @@ fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget) 
             let k = head.len()
             if k >= 4 && head[k - 4] == 13 && head[k - 3] == 10 &&
                 head[k - 2] == 13 && head[k - 1] == 10 {
-                connectTunnel(client, allowed, routing, take(&head), part[i + 1..n], budget)
+                dispatchHttp(client, allowed, routing, take(&head), part[i + 1..n], budget, forwardEnabled)
                 return
             }
             if k >= protocol.headLimit() {
-                reject(client, 431)
+                reject(client, 431, forwardEnabled)
                 return
             }
         }
@@ -104,7 +185,7 @@ pub struct Handler: StreamHandler {
         if self.settings.socks {
             socks5.serveOne(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.udpAssociate)
         } else {
-            serveOne(stream, self.settings.targetPorts, self.settings.routing, budget)
+            serveOne(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.httpForward)
         }
         return .Continue
     }
