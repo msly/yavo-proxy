@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "profile": "official-openssl-3.5-lts-checked-source-linux-x86-64-musl-static",
+  "openssl_version": "3.5.10",
+  "openssl_source": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+  "openssl_sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+  "source_signature": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz.asc",
+  "authoritative_signing_keys": "https://openssl-library.org/source/pubkeys.asc",
+  "primary_signing_fingerprint": "B146647E45A7B33947AB226B2A2C87D161692D40",
+  "official_release_table": "https://openssl-library.org/source/",
+  "support_until": "2030-04-08",
+  "license": "Apache-2.0",
+  "compiler_commit": "b7e01db6b9073e357d2748c4cd9adc7e1e8b2912",
+  "compiler_tree": "354a36874d57f0ea18c633b25a480eef0044989b",
+  "zig_version": "0.17.1",
+  "zig_sha256": "58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b",
+  "target": "x86_64-linux-musl",
+  "cpu": "x86-64",
+  "openssl_configure": ["linux-x86_64", "no-shared", "no-pinshared", "no-dso", "no-module", "no-engine", "no-legacy", "no-asm", "no-zlib", "no-zstd", "no-brotli", "no-comp", "no-async", "no-apps", "no-tests", "no-docs", "no-autoload-config", "-O2", "-march=x86-64"],
+  "scope": "Independent portable candidate; no FIPS claim. no-asm is a portability/debugging option and may significantly reduce crypto throughput. No gain is claimed."
+}

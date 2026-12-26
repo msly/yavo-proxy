@@ -1,0 +1,134 @@
+name: Explicit portable TLS Linux candidate
+on:
+  push:
+    branches: [proxy-p30-tls-portable-staging]
+permissions:
+  contents: read
+env:
+  YAVO_NATIVE_PIN: 'b7e01db6b9073e357d2748c4cd9adc7e1e8b2912'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  tls-portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: proxy-src
+    steps:
+      - name: Checkout application
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: proxy-src
+          persist-credentials: false
+      - name: Checkout exact native compiler
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: msly/yavo
+          ref: ${{ env.YAVO_NATIVE_PIN }}
+          path: compiler-src
+          persist-credentials: false
+      - name: Build exact compiler and lock tools
+        working-directory: compiler-src
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$YAVO_NATIVE_PIN"
+          test "$(uname -m)" = x86_64
+          E="$RUNNER_TEMP/tls-portable-evidence"
+          export YAVO_HOME="$RUNNER_TEMP/tls-portable-yavo"
+          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/tls-portable-seed-global"
+          export ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/tls-portable-seed-local"
+          mkdir -m700 "$E" "$YAVO_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
+          command -v python3 gpg perl make objdump readelf curl openssl
+          python3 -B tools/seed/seed.py check | tee "$E/seed-check.txt"
+          python3 -B tools/seed/seed.py build --require-current --output "$RUNNER_TEMP/tls-portable-compiler" | tee "$E/seed-build.txt"
+          version=$(sed -n 's/^zig_version = //p' compiler/toolchain.lock)
+          zig="$YAVO_HOME/toolchains/zig-x86_64-linux-$version/zig"
+          test "$version" = 0.17.1
+          printf '%s  %s\n' 58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b "$zig" |sha256sum -c -
+          printf 'PROXY_TLS_ZIG=%s\n' "$zig" >> "$GITHUB_ENV"
+      - name: Obtain exact official source, signature and primary key (no binary download)
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/tls-openssl-source"
+          mkdir -m700 "$D"
+          url=https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+          curl -qfsSL --proto '=https' --proto-redir '=https' --max-filesize 60000000 "$url" -o "$D/source.tar.gz"
+          curl -qfsSL --proto '=https' --proto-redir '=https' --max-filesize 65536 "$url.asc" -o "$D/source.asc"
+          curl -qfsSL --proto '=https' --proto-redir '=https' --max-filesize 2097152 https://openssl-library.org/source/pubkeys.asc -o "$D/pubkeys.asc"
+          printf '%s  %s\n' 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 "$D/source.tar.gz"|sha256sum -c -
+      - name: Verify official signature, build exact static OpenSSL and checked native product
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          D="$RUNNER_TEMP/tls-openssl-source"
+          W="$RUNNER_TEMP/tls-portable-build"
+          E="$RUNNER_TEMP/tls-portable-evidence"
+          python3 -B tools/build-tls-portable.py --compiler "$RUNNER_TEMP/tls-portable-compiler/yavo" \
+            --compiler-source ../compiler-src --zig "$PROXY_TLS_ZIG" --source "$D/source.tar.gz" \
+            --signature "$D/source.asc" --keys "$D/pubkeys.asc" --work "$W" | tee "$E/build.json"
+      - name: All 34 exact release TLS cases on the same static product
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/tls-portable-build"
+          E="$RUNNER_TEMP/tls-portable-evidence"
+          suites=(tls_upstream_loopback tls_dns6_loopback tls_udp_v2_reject tls_inbounds_reject tls_outbounds_reject tls_mixed_loopback tls_graceful_loopback tls_route_rules_loopback tls_udp_external_reject)
+          for suite in "${suites[@]}"; do
+            python3 -B "tests/$suite.py" "$W/yavo-proxy-tls" | tee "$E/$suite.json"
+          done
+          python3 -B tools/verify-portable-tls.py --work "$W" --evidence "$E"
+      - name: Actual portable candidate archive (native external platform gate still required)
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/tls-portable-build"
+          E="$RUNNER_TEMP/tls-portable-evidence"
+          B="$RUNNER_TEMP/tls-portable-package"
+          mkdir -m700 "$B" "$B/yavo-proxy-tls-portable"
+          P="$B/yavo-proxy-tls-portable"
+          cp "$W/yavo-proxy-tls" "$W/portable-tls-build.json" "$W/LICENSE-OPENSSL.txt" "$W/OPENSSL-SOURCE-NOTICES.txt" "$W/elf.stdout" "$W/source-signature.stdout" "$E/portable-tls-gate.json" "$P/"
+          cp native/tls-portable-lock.json LICENSE-NOTICE.txt "$P/"
+          cp ../compiler-src/LICENSE "$P/LICENSE-YAVO.txt"
+          cp "$(dirname "$PROXY_TLS_ZIG")/LICENSE" "$P/LICENSE-ZIG.txt"
+          cp "$(dirname "$PROXY_TLS_ZIG")/lib/libc/musl/COPYRIGHT" "$P/COPYRIGHT-MUSL.txt"
+          cp product/TLS-PORTABLE.md "$P/README.md"
+          cp configs/tls-upstream.json configs/tls-mixed.json "$P/"
+          chmod 755 "$P/yavo-proxy-tls"
+          test "$(sha256sum "$P/yavo-proxy-tls"|cut -d' ' -f1)" = "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["binary_sha256"])' "$E/portable-tls-gate.json")"
+          (cd "$P"; sha256sum * > SHA256SUMS)
+          name="yavo-proxy-tls-portable-${GITHUB_SHA:0:12}-linux-x86_64.tar.gz"
+          tar -czf "$B/$name" -C "$B" yavo-proxy-tls-portable
+          (cd "$B"; sha256sum "$name" > SHA256SUMS)
+      - name: Checked clean extraction (no compiler or Zig on executable PATH)
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/tls-portable-package"
+          S="$RUNNER_TEMP/tls-portable-extracted"
+          mkdir -m700 "$S" "$S/home"
+          (cd "$B"; sha256sum -c SHA256SUMS)
+          archives=("$B/"*.tar.gz); test "${#archives[@]}" = 1
+          tar -xzf "${archives[0]}" -C "$S"
+          (cd "$S/yavo-proxy-tls-portable"; sha256sum -c SHA256SUMS)
+          env -i PATH=/usr/bin:/bin HOME="$S/home" LANG=C.UTF-8 "$S/yavo-proxy-tls-portable/yavo-proxy-tls" --help
+      - name: Upload actual tested portable binary and notices
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: proxy-tls-portable-candidate-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/tls-portable-package/*.tar.gz
+            ${{ runner.temp }}/tls-portable-package/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve original build and tests including failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: proxy-tls-portable-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/tls-portable-evidence/
+            ${{ runner.temp }}/tls-portable-build/*.json
+            ${{ runner.temp }}/tls-portable-build/*.stdout
+            ${{ runner.temp }}/tls-portable-build/*.stderr
+            ${{ runner.temp }}/tls-portable-build/checked-input/tls-product.c
+          if-no-files-found: warn
+          retention-days: 14
