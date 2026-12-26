@@ -1,5 +1,10 @@
 use socks5
 
+fn badBound(ip: str, port: int) -> bool {
+    let _ = socks5.boundReply(ip, port) catch _ { return true }
+    return false
+}
+
 fn main() {
     let empty: Vec[byte] = []
     let noauth: Vec[byte] = [0]
@@ -41,5 +46,21 @@ fn main() {
     assert(socks5.requestCode(name, emptyDomain, allowed).code == 1)
     assert(socks5.requestCode(ipv6, address6, allowed).code == 8)
     assert(socks5.requestCode(ipv6, good, allowed).code == 1)
-    println("socks5: 18 protocol checks passed")
+    let bindReply = socks5.boundReply("127.0.0.1", 6281) catch _ {
+        assert(false)
+        return
+    }
+    let expected: Vec[byte] = [5, 0, 0, 1, 127, 0, 0, 1, 24, 137]
+    assert(bindReply.len() == expected.len())
+    for i in 0..expected.len() { assert(bindReply[i] == expected[i]) }
+    assert(badBound("0.0.0.0", 1))
+    assert(badBound("127.0.0.1", 0))
+    assert(badBound("127.0.0.1", 65536))
+    assert(badBound("127.0.0", 1))
+    assert(badBound("127.0.0.1.2", 1))
+    assert(badBound("127.0.0.256", 1))
+    assert(badBound("127.00.0.1", 1))
+    assert(badBound("127.0..1", 1))
+    assert(badBound("::1", 1))
+    println("socks5: 18 protocol checks and bound-reply checks passed")
 }

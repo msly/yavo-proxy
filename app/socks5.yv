@@ -1,4 +1,4 @@
-use std/{net, tcp}
+use std/{iter, net, strings, tcp}
 use relay
 use route
 
@@ -68,15 +68,28 @@ fn readAddress(client: Stream, atyp: byte, end: int) -> Vec[byte] ! tcp.Error {
     return empty
 }
 
-fn reply(client: Stream, code: byte, ms: int) -> () ! tcp.Error {
-    // The frozen net API does not expose getsockname on Stream. Report the
-    // conventional unspecified bound endpoint, not the remote target or an
-    // invented ephemeral port. See README for the RFC field limitation.
-    let msg: Vec[byte] = [5, code, 0, 1, 0, 0, 0, 0, 0, 0]
-    return net.write(client, msg, ms)
+// Encode the connected socket's actual numeric IPv4 local endpoint; never
+// substitute the requested target. The dial policy remains loopback-only.
+pub fn boundReply(ip: str, port: int) -> Vec[byte] ! tcp.Error {
+    if port < 1 || port > 65535 || ip == "0.0.0.0" { return err(.InvalidArgument) }
+    var msg: Vec[byte] = [5, 0, 0, 1]
+    var pos = Cursor{}
+    for i in 0..4 {
+        let part = strings.nextSplit(ip, ".", &pos) ?? return err(.InvalidArgument)
+        let octet = route.decimal(part)
+        if octet < 0 || octet > 255 { return err(.InvalidArgument) }
+        msg.push(byte(octet))
+    }
+    if let extra = strings.nextSplit(ip, ".", &pos) { return err(.InvalidArgument) }
+    msg.push(byte(port / 256))
+    msg.push(byte(port % 256))
+    return msg
 }
 
-fn fail(client: Stream, code: byte) { let _ = reply(client, code, 100) }
+fn fail(client: Stream, code: byte) {
+    let msg: Vec[byte] = [5, code, 0, 1, 0, 0, 0, 0, 0, 0]
+    let _ = net.write(client, msg, 100)
+}
 
 pub fn serveOne(client: Stream, allowed: []int, end: int) {
     let greeting = readExact(client, 2, end) catch _ { return }
@@ -117,10 +130,18 @@ pub fn serveOne(client: Stream, allowed: []int, end: int) {
         fail(client, 1)
         return
     }
+    let bound = net.localEndpoint(peer) catch _ {
+        fail(client, 1)
+        return
+    }
+    let response = boundReply(bound.ip, bound.port) catch _ {
+        fail(client, 1)
+        return
+    }
     let replyMs = relay.remaining(end) catch _ {
         fail(client, 1)
         return
     }
-    reply(client, 0, replyMs) catch _ { return }
+    net.write(client, response, replyMs) catch _ { return }
     let _ = relay.exchange(client, peer, end)
 }

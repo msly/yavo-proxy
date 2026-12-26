@@ -6,6 +6,7 @@ pub struct Config {
     listenPort: int
     timeoutMs: int
     socks: bool
+    maxDispatchMs: int = 0
 }
 
 pub struct ConfigError {
@@ -67,15 +68,15 @@ fn targetPorts(text: str, span: JsonSpan, listen: int) -> Vec[int] ! ConfigError
     return ports
 }
 
-// All six fields are required. There is no implicit configuration discovery,
+// The original six fields are required; the dispatch age is opt-in. There is no implicit configuration discovery,
 // schema fallback, host lookup, or merging with the legacy CLI.
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString()]
     let slots = json.selectObjectStrict(text, keys, 2) catch e { return err(issue(e.code, e.offset)) }
-    for slot in slots {
-        if slot.start < 0 { return err(issue("missing-key", 0)) }
+    for i in 0..6 {
+        if slots[i].start < 0 { return err(issue("missing-key", 0)) }
     }
     let v = slots[0]
     if text[v.start..v.end] != "1" { return err(issue("version", v.start)) }
@@ -86,7 +87,11 @@ pub fn parse(text: str) -> Config ! ConfigError {
     let ip = try stringAt(text, slots[4])
     if ip != "127.0.0.1" { return err(issue("target-ip", slots[4].start)) }
     let ports = try targetPorts(text, slots[5], listen)
-    return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5"}
+    var dispatch = 0
+    if slots[6].start >= 0 {
+        dispatch = try numberAt(text, slots[6].start, slots[6].end, 1, 60000)
+    }
+    return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch}
 }
 
 // Exactly one explicitly selected regular input. Read at most 8192+1 bytes

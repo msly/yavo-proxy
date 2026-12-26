@@ -61,13 +61,14 @@ def connect_tunnel(c, mode, to):
     else:
         greet(c)
         c.sendall(ipv4(to))
-        reply(c,0)
+        return reply(c,0)
 
 
 def open_tunnel(stack, pport, backend, mode):
     c=stack.enter_context(socket_to(pport))
-    connect_tunnel(c,mode,backend.getsockname()[1])
-    s,_=backend.accept()
+    bound=connect_tunnel(c,mode,backend.getsockname()[1])
+    s,remote=backend.accept()
+    if mode=='socks5': assert bound==remote, (bound,remote)
     peer=stack.enter_context(s)
     peer.settimeout(8)
     return c,peer

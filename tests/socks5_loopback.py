@@ -33,9 +33,14 @@ def greet(sock, methods=b'\x00', expected=b'\x05\x00'):
 
 
 def reply(sock, code):
-    # Check every byte, including method-independent response shape and the
-    # documented UNSPECIFIED bound endpoint on this frozen compiler API.
-    assert exact(sock, 10) == bytes([5, code, 0, 1, 0, 0, 0, 0, 0, 0])
+    raw = exact(sock, 10)
+    if code != 0:
+        assert raw == bytes([5, code, 0, 1, 0, 0, 0, 0, 0, 0])
+        return None
+    assert raw[:4] == bytes([5, 0, 0, 1])
+    ip, port = socket.inet_ntoa(raw[4:8]), struct.unpack('!H', raw[8:])[0]
+    assert ip == HOST and 1 <= port <= 65535, (ip, port)
+    return ip, port
 
 
 def closed(sock):
@@ -57,7 +62,7 @@ def reject(port, request, code):
 def tunnel(sock, dest):
     greet(sock)
     sock.sendall(ipv4(dest))
-    reply(sock, 0)
+    return reply(sock, 0)
 
 
 def digest_stream(sock, limit):

@@ -1,11 +1,11 @@
-use std/{args, io, net, netserve, os}
+use std/{args, io, net, netserve, os, tcp}
 use session
 use config
 use route
 
 fn run() -> int {
     let argv = os.args()
-    let usage = "usage: yavo-proxy --upstream-port N [--listen-port N] [--timeout-ms N] [--protocol http|socks5]\n       yavo-proxy --config FILE\n"
+    let usage = "usage: yavo-proxy --upstream-port N [--listen-port N] [--timeout-ms N] [--protocol http|socks5] [--max-dispatch-ms N]\n       yavo-proxy --config FILE\n"
     if args.isHelp(argv) { return args.writeHelp(usage) }
     if argv.len() >= 2 && argv[1] == "--config" {
         if argv.len() != 3 || argv[2].len() == 0 || argv[2].startsWith("-") { return args.badUsage(usage) }
@@ -19,6 +19,7 @@ fn run() -> int {
     var listen = -1
     var deadline = -1
     var mode = -1
+    var dispatch = -1
     var i = 1
     while i < argv.len() {
         if argv[i] == "--upstream-port" {
@@ -27,6 +28,8 @@ fn run() -> int {
             if !args.takeInt(argv, &i, &listen, 0, 65535) { return args.badUsage(usage) }
         } else if argv[i] == "--timeout-ms" {
             if !args.takeInt(argv, &i, &deadline, 50, 60000) { return args.badUsage(usage) }
+        } else if argv[i] == "--max-dispatch-ms" {
+            if !args.takeInt(argv, &i, &dispatch, 1, 60000) { return args.badUsage(usage) }
         } else if argv[i] == "--protocol" {
             if mode != -1 || i + 1 >= argv.len() { return args.badUsage(usage) }
             if argv[i + 1] == "http" {
@@ -40,8 +43,14 @@ fn run() -> int {
     if backend < 1 { return args.badUsage(usage) }
     if listen < 0 { listen = 0 }
     if deadline < 0 { deadline = 30000 }
+    if dispatch < 0 { dispatch = 0 }
     let targets: Vec[int] = [backend]
-    return serve(Config{targetPorts: targets, listenPort: listen, timeoutMs: deadline, socks: mode == 1})
+    return serve(Config{targetPorts: targets, listenPort: listen, timeoutMs: deadline, socks: mode == 1, maxDispatchMs: dispatch})
+}
+
+fn createServer(dispatch: int) -> Server ! tcp.Error {
+    if dispatch > 0 { return netserve.createRejecting(2, 4, dispatch) }
+    return netserve.create(2, 4)
 }
 
 fn serve(settings: sink Config) -> int {
@@ -57,7 +66,7 @@ fn serve(settings: sink Config) -> int {
         eprintln("upstream must not be the listener")
         return 2
     }
-    let server = netserve.create(2, 4) catch _ {
+    let server = createServer(settings.maxDispatchMs) catch _ {
         eprintln("server setup failed")
         return 1
     }
