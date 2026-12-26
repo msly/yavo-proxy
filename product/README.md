@@ -1,0 +1,96 @@
+# Yavo Proxy for Linux x86-64
+
+This owner-managed package contains the tested ordinary proxy, mature
+locked Hev TUN helper, foreground isolated launcher, and an optional
+one-command private guest namespace manager. No compiler, Zig, root
+installation, public proxy, system route modification, or background
+service is needed for the supported ordinary entry. The proxy's independent
+public redistribution license is not assigned; third-party notices and
+source identities are included. This is not a formal release.
+
+Verify the separately delivered archive SHA256 before extraction, then
+run sha256sum -c MANIFEST.sha256 within the extracted directory.
+
+    ./install.sh install
+    ~/.yavo-proxy/current/bin/yavo-proxy --config "$PWD/ordinary/config-v1.json"
+    # Upgrade by running the newly verified archive's install.sh install.
+    ./install.sh status
+    ./install.sh rollback
+
+The installer does not change PATH, delete unknown files or change network
+settings. Stable commands are under ~/.yavo-proxy/current/bin. An
+explicit --prefix /absolute/private/path works too, with a canonical
+existing parent. Internal immutable versions allow atomic current-state
+switch and rollback without overwriting a running executable. Previous
+files are retained; rollback is explicit and an unknown or busy prefix is
+refused. Start/stop processes separately from installation.
+
+## Explicit TUN command isolation
+
+Requires a Linux kernel with unprivileged user and network namespaces
+enabled for the caller, /dev/net/tun available under existing permissions,
+TUNGETDEVNETNS, and existing iproute2 and unshare system tools. Absent
+capability fails closed. No privilege escalation is attempted. Ordinary
+mode does not require those TUN capabilities.
+
+    # EXAMPLE ONLY: replace documentation endpoints with the exact
+    # operator-authorized numeric service IP/ports; no default host routes.
+    APP="$HOME/.yavo-proxy/current/bin"
+    "$APP/yavo-proxy-tun-run" --config "$PWD/tun-tcp.json" --tcp-only -- /usr/bin/curl http://192.0.2.1:8080/
+    # UDP only with an explicit existing, owned egress source address and
+    # authorized direct targets (modify the example to your real policy):
+    "$APP/yavo-proxy-tun-run" --config "$PWD/tun-udp.json" --udp -- /absolute/path/your-client arg
+
+The documentation addresses above do not denote public servers; independent
+verification creates those services entirely inside an owned private Linux
+network namespace. The guest command is explicit, not interpreted by a
+shell. The same actually loaded proxy configuration determines the
+permitted host route list. Only exact numeric host routes (/32 and /128)
+are installed in the new guest namespace, no default route, and no implicit
+DNS configuration. The proxy still checks exact ports, outbound policy and
+authorization. This command mode rejects loopback targets because they
+refer to the guest namespace itself, and rejects a target equal to the
+fixed guest IP (198.18.0.1 or fd00:7961:766f::1).
+It is NOT a filesystem, identity, process, or application sandbox. The
+explicit client command keeps the caller's environment; do not use this
+to sandbox untrusted programs or launch an escaping daemon. The trusted
+ordinary proxy and TUN helper run outside the guest in the existing
+egress network namespace. No other host interfaces are changed.
+
+The manual trusted-manager interface is also available:
+
+    yavo-proxy-tun-launch --tun-fd3 --config FILE --tcp-only|--udp
+
+It requires an already attached, nonpersistent single-queue raw-IP TUN at
+FD3 belonging to a different kernel network namespace. It is NOT
+equivalent to opening /dev/net/tun by shell input redirection or passing
+an arbitrary number. That mode assumes an operator-provided correct
+guest topology, guest routes and no egress route back to that TUN.
+The independent manager does the simple explicit topology automatically.
+
+Both TUN entries use one plain local SOCKS5 listener; named multiple
+inbounds and ingress credentials are incompatible with the fixed Hev
+bridge, so are explicitly rejected in this mode. Ordinary mode's existing
+multi-inbound, multi-outbound, auth and routing support is unchanged.
+UDP through TUN needs v2 udpExternal; it is direct-only, single-family
+exact authorized targets with an explicitly bound egress source IP.
+No arbitrary UDP relay or automatic DNS. The manager exits with the guest
+command result when orderly cleanup succeeds; interrupt stops its owned
+launcher and child. The launcher stops the helper first, then its proxy.
+A failed child cleanup is a failure; Linux uninterruptible kernel I/O
+cannot be guaranteed a hard upper bound.
+
+## Scope
+
+See ordinary/README.md and ordinary/REFERENCE.md for the ordinary
+proxy configuration. Native TLS-wrapped upstream is a separate entry/
+package with different OpenSSL linkage. HTTPS passthrough does not
+mean TLS termination. This package does not configure all-host transparent
+routing, TUN policy routing/exclusions, unsupported sing-box protocols,
+system DNS, Windows/macOS TUN, or public relay. There is no automatic
+firewall, administrator service or default route installation.
+
+BUILD-INFO.json, native-verification.json, ordinary/, mature-helper/
+and launcher/ record exact tested component identity, actual native
+results and dependency source/licenses. SHA256 is an integrity check,
+not an independent code-signing claim.

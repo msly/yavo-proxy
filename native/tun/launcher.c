@@ -2,6 +2,7 @@
  * This is not a network manager. No host routes, privilege elevation,
  * external listeners, arbitrary descriptor mapping, shell or YAML. */
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -26,14 +27,8 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { TUN = 3, START_MS = 5000, STOP_MS = 3000 };
-typedef struct { pid_t pid; int status; } Child;
+#include "launch_common.h"
 
-static int64_t millis(void){
-    struct timespec t;
-    if(clock_gettime(CLOCK_MONOTONIC,&t))return -1;
-    return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
-}
 static bool independent_tun(void){
     struct stat raw,guest,own;
     struct ifreq ifr={0};
@@ -66,50 +61,6 @@ static bool close_extras(void){
     if(closedir(d))ok=false;
     return ok;
 }
-static bool sibling(char out[PATH_MAX],const char *name){
-    ssize_t n=readlink("/proc/self/exe",out,PATH_MAX-1);
-    if(n<=0||n>=PATH_MAX-1)return false;
-    out[n]=0;char *slash=strrchr(out,'/');if(!slash)return false;
-    size_t used=(size_t)(slash-out)+1;
-    if(strlen(name)>=PATH_MAX-used)return false;
-    strcpy(out+used,name);
-    struct stat st;
-    return lstat(out,&st)==0&&S_ISREG(st.st_mode)&&(st.st_mode&0111)!=0&&!(st.st_mode&(S_ISUID|S_ISGID|0022));
-}
-static int reap(Child *c){
-    if(c->pid<=0)return 1;
-    pid_t r;do{r=waitpid(c->pid,&c->status,WNOHANG);}while(r<0&&errno==EINTR);
-    if(r<0)return -1;
-    if(r>0){c->pid=-1;return 1;}return 0;
-}
-static bool stop(Child *c,bool helper){
-    if(c->pid<=0)return true;
-    if(kill(c->pid,SIGTERM)&&errno!=ESRCH)return false;
-    int64_t end=millis()+STOP_MS;
-    for(;;){
-        int r=reap(c);
-        if(r<0)return false;
-        if(r>0)return helper?(WIFEXITED(c->status)&&WEXITSTATUS(c->status)==0):
-            ((WIFSIGNALED(c->status)&&WTERMSIG(c->status)==SIGTERM)||(WIFEXITED(c->status)&&WEXITSTATUS(c->status)==0));
-        if(millis()<0||millis()>=end)break;
-        (void)poll(NULL,0,20);
-    }
-    /* The deadline is only for our owned child; no application thread is
-     * killed independently. Escalation is a FAILED shutdown, not success. */
-    if(kill(c->pid,SIGKILL)&&errno!=ESRCH)return false;
-    int status;pid_t r;do{r=waitpid(c->pid,&status,0);}while(r<0&&errno==EINTR);
-    c->pid=-1;return false;
-}
-static int signals(int fd){
-    struct signalfd_siginfo info;
-    for(;;){
-        ssize_t n=read(fd,&info,sizeof info);
-        if(n<0&&(errno==EAGAIN||errno==EWOULDBLOCK))return 0;
-        if(n<0&&errno==EINTR)continue;
-        if(n!=(ssize_t)sizeof info)return -1;
-        if(info.ssi_signo==SIGINT||info.ssi_signo==SIGTERM)return 1;
-    }
-}
 static bool child_setup(pid_t parent,int stdout_fd,bool tun){
     if(prctl(PR_SET_PDEATHSIG,SIGTERM)||getppid()!=parent)return false;
     int null=open("/dev/null",O_RDONLY|O_CLOEXEC);
@@ -124,14 +75,14 @@ static bool child_setup(pid_t parent,int stdout_fd,bool tun){
     return sigprocmask(SIG_SETMASK,&empty,NULL)==0;
 }
 static char *const child_env[]={"PATH=/usr/bin:/bin","LANG=C.UTF-8",NULL};
-static void exec_failure(int fd){
+static _Noreturn void exec_failure(int fd){
     int e=errno?errno:EIO;(void)write(fd,&e,sizeof e);_exit(126);
 }
-static pid_t spawn_proxy(const char *exe,char *config,char *mode,int output){
+static pid_t spawn_proxy(const char *exe,char *config,char *mode,int output,bool report){
     pid_t parent=getpid(),p=fork();
     if(p!=0)return p;
     if(!child_setup(parent,output,false))_exit(126);
-    char *const args[]={(char*)exe,"--tun-ingress",config,mode,NULL};
+    char *const args[]={(char*)exe,"--tun-ingress",config,mode,report?"--report-routes":NULL,NULL};
     execve(exe,args,child_env);_exit(127);
 }
 static pid_t spawn_helper(const char *exe,char *port,int err){
@@ -141,20 +92,8 @@ static pid_t spawn_helper(const char *exe,char *port,int err){
     char *const args[]={(char*)exe,"--tun-fd3",port,NULL};
     execve(exe,args,child_env);exec_failure(err);
 }
-static bool port_line(const char *s,char port[6]){
-    const char pre[]="listen=127.0.0.1:";
-    if(strncmp(s,pre,sizeof pre-1))return false;
-    s+=sizeof pre-1;unsigned n=0;size_t digits=0;
-    if(!*s||*s=='0')return false;
-    while(*s>='0'&&*s<='9'){
-        if(digits==5)return false;
-        n=n*10u+(unsigned)(*s-'0');port[digits++]=*s++;
-    }
-    if(!digits||n>65535||*s!='\n'||s[1])return false;
-    port[digits]=0;return true;
-}
-static int wait_port(int fd,int sigfd,Child *proxy,char port[6]){
-    char buf[64]={0};size_t pos=0;int64_t end=millis()+START_MS;
+static int wait_port(int fd,int sigfd,Child *proxy,char port[6],Routes *routes,bool report){
+    char buf[REPORT_CAP]={0};size_t pos=0;int64_t end=millis()+START_MS;
     for(;;){
         int sig=signals(sigfd);if(sig)return sig>0?1:-1;
         if(reap(proxy)!=0||millis()<0||millis()>=end)return -1;
@@ -167,7 +106,15 @@ static int wait_port(int fd,int sigfd,Child *proxy,char port[6]){
         if(r<0&&(errno==EINTR||errno==EAGAIN))continue;
         if(r<=0||memchr(buf+pos,0,(size_t)r))return -1;
         pos+=(size_t)r;buf[pos]=0;
-        if(strchr(buf,'\n'))return port_line(buf,port)?0:-1;
+        char *next;
+        while((next=strchr(buf,'\n'))){
+            size_t length=(size_t)(next+1-buf);
+            char line[64];if(length>=sizeof line)return -1;
+            memcpy(line,buf,length);line[length]=0;
+            if(port_line(line,port))return (length==pos&&(!report||routes->count>0))?0:-1;
+            if(!report||!route_line(line,routes))return -1;
+            memmove(buf,buf+length,pos-length);pos-=length;buf[pos]=0;
+        }
     }
 }
 static int wait_exec(int fd,int sigfd,Child *helper,Child *proxy){
@@ -200,7 +147,8 @@ int main(int argc,char **argv){
     if(argc==2&&!strcmp(argv[1],"--help")){
         puts("usage: yavo-proxy-tun-launch --tun-fd3 --config FILE --tcp-only|--udp");return 0;
     }
-    if(argc!=5||strcmp(argv[1],"--tun-fd3")||strcmp(argv[2],"--config")||!argv[3][0]||argv[3][0]=='-'||
+    bool report=argc==6&&!strcmp(argv[5],"--report-routes");
+    if((argc!=5&&!report)||strcmp(argv[1],"--tun-fd3")||strcmp(argv[2],"--config")||!argv[3][0]||argv[3][0]=='-'||
        (strcmp(argv[4],"--tcp-only")&&strcmp(argv[4],"--udp"))){
         fputs("usage: yavo-proxy-tun-launch --tun-fd3 --config FILE --tcp-only|--udp\n",stderr);return 2;
     }
@@ -218,12 +166,12 @@ int main(int argc,char **argv){
     if(sigaction(SIGPIPE,&ignored,NULL))return 2;
     int sigfd=signalfd(-1,&set,SFD_CLOEXEC|SFD_NONBLOCK);
     int out[2]={-1,-1},err[2]={-1,-1};Child proxy={.pid=-1},helper={.pid=-1};
-    int result=1;char port[6]={0};
+    int result=1;char port[6]={0};Routes routes={0};
     if(sigfd<0||pipe2(out,O_CLOEXEC)||fcntl(out[0],F_SETFL,O_NONBLOCK)<0)goto done;
-    proxy.pid=spawn_proxy(proxy_path,argv[3],argv[4],out[1]);
+    proxy.pid=spawn_proxy(proxy_path,argv[3],argv[4],out[1],report);
     close(out[1]);out[1]=-1;
     if(proxy.pid<=0)goto done;
-    int ready=wait_port(out[0],sigfd,&proxy,port);
+    int ready=wait_port(out[0],sigfd,&proxy,port,&routes,report);
     if(ready){result=ready>0?0:1;goto done;}
     if(!independent_tun()||pipe2(err,O_CLOEXEC)||fcntl(err[0],F_SETFL,O_NONBLOCK)<0)goto done;
     helper.pid=spawn_helper(helper_path,port,err[1]);
@@ -234,6 +182,7 @@ int main(int argc,char **argv){
     ready=wait_exec(err[0],sigfd,&helper,&proxy);
     close(err[0]);err[0]=-1;
     if(ready){result=ready>0?0:1;goto done_closed;}
+    if(report)for(unsigned i=0;i<routes.count;i++)if(printf("route=%s\n",routes.lines[i])<0)goto done_closed;
     if(printf("started=127.0.0.1:%s\n",port)<0||fflush(stdout))goto done_closed;
     result=monitor(out[0],sigfd,&helper,&proxy);
 done_closed:

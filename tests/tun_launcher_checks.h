@@ -60,17 +60,32 @@ static void observe_children(pid_t launcher){
     }
     MUST(observed_proxy>0&&observed_helper>0);
 }
-static uint16_t start_product(const char *launcher,const char *mode){
+static uint16_t start_product(const char *launcher,const char *mode,bool release){
     helper_pid=launch_child(launcher,policy_file,mode,owned_fd,&proxy_out);
-    MUST(close(owned_fd)==0);owned_fd=-1;
+    if(release){MUST(close(owned_fd)==0);owned_fd=-1;}
     char line[64]={0};size_t i=0;
     while(i+1<sizeof line){(void)wait_ready(proxy_out,POLLIN);MUST(read(proxy_out,line+i,1)==1);if(line[i++]=='\n')break;}
     unsigned port=0;int end=0;
     MUST(sscanf(line,"started=127.0.0.1:%u%n",&port,&end)==1&&port&&port<=65535&&line[end]=='\n'&&!line[end+1]);
     observe_children(helper_pid);return (uint16_t)port;
 }
-static void after_product(void){
+static void check_children_gone(void){
     MUST(kill(observed_proxy,0)<0&&errno==ESRCH&&kill(observed_helper,0)<0&&errno==ESRCH);
     char byte;MUST(read(proxy_out,&byte,1)==0&&close(proxy_out)==0);proxy_out=-1;
-    MUST(unlink(policy_file)==0);policy_file[0]=0;
+    observed_proxy=observed_helper=-1;
+}
+static void after_product(void){
+    check_children_gone();MUST(unlink(policy_file)==0);policy_file[0]=0;
+}
+static void test_proxy_exit(const char *launcher,const char *mode){
+    (void)start_product(launcher,mode,false); /* fixture retains a copy only for this negative */
+    MUST(kill(observed_proxy,SIGTERM)==0);
+    int64_t end=now_ms()+LIMIT_MS;int status=0;
+    for(;;){
+        pid_t p=waitpid(helper_pid,&status,WNOHANG);if(p<0&&errno==EINTR)continue;MUST(p>=0);
+        if(p==helper_pid)break;
+        MUST(now_ms()<end);struct timespec d={.tv_nsec=10000000};nanosleep(&d,NULL);
+    }
+    helper_pid=-1;MUST(WIFEXITED(status)&&WEXITSTATUS(status)==1);
+    check_children_gone();
 }

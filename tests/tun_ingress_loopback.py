@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from ipv6_loopback import plan
 from loopback import HOST, TIMEOUT, listener, exact, no_dial
 from socks5_loopback import greet, ipv4, reply
@@ -55,6 +56,39 @@ def run(exe):
             finally:
                 child.send_signal(signal.SIGTERM)
                 child.wait(timeout=TIMEOUT)
+        assert child.returncode == -signal.SIGTERM
+        # The manager must obtain routes from the SAME checked config,
+        # not a second parser or a second open. No connection is made here.
+        path.write_text(json.dumps(doc))
+        r = subprocess.run([exe, "--tun-ingress", str(path), "--tcp-only", "--report-routes"],
+                           env=env, capture_output=True, timeout=TIMEOUT)
+        assert r.returncode == 2 and r.stdout == b"" and b"nonloopback" in r.stderr, r
+        no_dial(origin)
+        cases.append("manager refuses loopback-only targets")
+        external = plan("socks5", [("192.0.2.1", 32123), ("2001:db8::1", 32123)])
+        path.write_text(json.dumps(external))
+        with subprocess.Popen([exe, "--tun-ingress", str(path), "--tcp-only", "--report-routes"],
+                              env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as child:
+            try:
+                chunks = b""
+                deadline = time.monotonic() + TIMEOUT
+                while chunks.count(b"\n") < 3:
+                    assert select.select([child.stdout], [], [], max(0, deadline-time.monotonic()))[0]
+                    block = os.read(child.stdout.fileno(), 1024)
+                    assert block and len(chunks) + len(block) <= 1024
+                    chunks += block
+                records = chunks.splitlines(keepends=True)
+                assert len(records) == 3
+                assert records[:2] == [b"route=192.0.2.1\n", b"route=2001:db8:0:0:0:0:0:1\n"] or (
+                    records[0] == b"route=192.0.2.1\n" and
+                    records[1].startswith(b"route=") and
+                    socket.inet_pton(socket.AF_INET6, records[1][6:].strip().decode()) ==
+                    socket.inet_pton(socket.AF_INET6, "2001:db8::1"))
+                assert records[2].startswith(b"listen=127.0.0.1:") and records[2].endswith(b"\n")
+                cases.append("same parsed authorized numeric host route report")
+            finally:
+                child.send_signal(signal.SIGTERM); child.wait(timeout=TIMEOUT)
         assert child.returncode == -signal.SIGTERM
     print(json.dumps({"status":"passed","checks":len(cases),"cases":cases,"binary_sha256":hashlib.sha256(Path(exe).read_bytes()).hexdigest()}))
 if __name__ == "__main__":

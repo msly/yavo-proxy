@@ -56,3 +56,21 @@ original witness binary), the actual launcher as second argument and its
 sibling ordinary proxy as third argument; UDP additionally takes 4 or 6.
 The wrappers refuse host execution and configure only owned namespaces.
 A compiled witness or unavailable runner is not counted as a native pass.
+
+## Optional command entry
+
+The separate yavo-proxy-tun-run wrapper uses unshare -Ur before its fixed
+manager, which verifies a private single-identity user namespace and
+creates another network namespace before configuring anything. It brings
+up only its own lo and nonpersistent TUN, passes the explicitly owned FD
+to this actual launcher, and receives a bounded numeric route report
+directly from the same parsed and successfully bound Yavo configuration.
+No second configuration parser, default route, guessed DNS, or user
+supplied ip command is used. An explicit absolute client command plus
+argv runs after setting that exact guest host-route list.
+
+This is not a general security sandbox, and a caller-selected command must
+not daemonize. It does not modify egress or host interfaces. The manager,
+manual launcher, ordinary executable and mature helper can be composed
+into one checked product archive only after actual native fixture passes;
+see product/README.md and tools/package-linux-product.py.

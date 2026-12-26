@@ -1,0 +1,7 @@
+#!/bin/sh
+# Explicit private user namespace. No sudo or modifications of egress
+# interfaces and routes; run the package's fixed sibling manager.
+set -eu
+case "$#" in 1) if [ "$1" = --help ]; then exec "$(dirname -- "$(readlink -f -- "$0")")/yavo-proxy-tun-manager" --help; fi;; esac
+dir=$(dirname -- "$(readlink -f -- "$0")")
+exec /usr/bin/unshare -Ur -- "$dir/yavo-proxy-tun-manager" "$@"

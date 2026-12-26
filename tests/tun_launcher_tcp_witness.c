@@ -26,7 +26,8 @@ int main(int argc,char **argv){
     MUST(close(pair[1])==0);Transfer info={0};owned_fd=receive_fd(pair[0],&info);check_tun(owned_fd);
     char observed[64];ns_link("net",owned_child,observed);MUST(memchr(info.net,0,sizeof info.net)&&!strcmp(info.net,observed)&&strcmp(outer,observed));only_interfaces(false);
     expect_launcher_reject(argv[3],policy_file,"--udp",owned_fd,1);
-    (void)start_product(argv[3],"--tcp-only");
+    test_proxy_exit(argv[3],"--tcp-only");
+    (void)start_product(argv[3],"--tcp-only",true);
     tell(pair[0],'G');origin_exchange(a,4);hear(pair[0],'4');
     tell(pair[0],'6');origin_exchange(b,6);hear(pair[0],'6');
     tell(pair[0],'N');hear(pair[0],'N');expect_idle(denied4,120);
@@ -39,5 +40,5 @@ int main(int argc,char **argv){
     MUST(close(pair[0])==0);wait_exit(owned_child);
     MUST(close(a)==0&&close(b)==0&&close(denied4)==0&&close(denied6)==0&&close(udp)==0);
     ns_link("net",getpid(),observed);MUST(!strcmp(outer,observed));only_interfaces(false);
-    puts("{\"status\":\"passed\",\"checks\":12,\"actual_launcher\":true,\"real_ipv4_ipv6_tcp\":true,\"payload_bytes_each_direction_each_family\":32768,\"byte_exact_and_fin\":true,\"unauthorized_no_dial\":true,\"udp_disabled_no_dial\":true,\"non_tun_and_same_namespace_rejected\":true,\"wrong_policy_rejected\":true,\"only_helper_holds_tun\":true,\"int_reaped_both\":true,\"last_tun_close\":true}");return 0;
+    puts("{\"status\":\"passed\",\"checks\":13,\"actual_launcher\":true,\"real_ipv4_ipv6_tcp\":true,\"payload_bytes_each_direction_each_family\":32768,\"byte_exact_and_fin\":true,\"unauthorized_no_dial\":true,\"udp_disabled_no_dial\":true,\"non_tun_and_same_namespace_rejected\":true,\"wrong_policy_rejected\":true,\"only_helper_holds_tun\":true,\"unexpected_proxy_exit_reaped_helper\":true,\"int_reaped_both\":true,\"last_tun_close\":true}");return 0;
 }

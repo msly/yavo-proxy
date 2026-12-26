@@ -78,6 +78,41 @@ jobs:
             --zig "$PROXY_ZIG" --work "$RUNNER_TEMP/proxy-portable-release" \
             --evidence "$EVIDENCE" --output out/yavo-proxy-release | tee "$EVIDENCE/build-release.txt"
           sha256sum out/yavo-proxy-release | cut -d' ' -f1 | tee "$EVIDENCE/tested-release-sha256.txt"
+      - name: Build static Linux launcher and independent actual-launcher witnesses
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/proxy-evidence"
+          B="$RUNNER_TEMP/tun-launcher"
+          python3 -B tests/product_install.py "$RUNNER_TEMP/product-install-fixture" | tee "$E/product-install-fixture.json"
+          mkdir -m700 "$B" "$B/launcher"
+          for item in launcher namespace_manager tun_launcher_tcp_witness tun_launcher_udp_witness tun_manager_witness; do
+            case "$item" in
+              launcher) source=native/tun/launcher.c; name=yavo-proxy-tun-launch;;
+              namespace_manager) source=native/tun/namespace_manager.c; name=yavo-proxy-tun-manager;;
+              *) source=tests/"$item".c; name="$item";;
+            esac
+            "$PROXY_ZIG" cc -target x86_64-linux-musl -std=c17 -Wall -Wextra -Werror -O2 -s -static "$source" -o "$B/launcher/$name" > "$E/$item-build.stdout" 2> "$E/$item-build.stderr"
+            readelf -h -l -d "$B/launcher/$name" > "$B/launcher/$name.elf.txt"
+            grep -q 'Advanced Micro Devices X86-64' "$B/launcher/$name.elf.txt"
+            if grep -Eq 'INTERP|\(NEEDED\)' "$B/launcher/$name.elf.txt"; then exit 1; fi
+          done
+          "$B/launcher/yavo-proxy-tun-launch" --help > "$E/launcher-help.txt"
+          "$B/launcher/yavo-proxy-tun-manager" --help > "$E/manager-help.txt"
+          set +e
+          "$B/launcher/yavo-proxy-tun-launch" --tun-fd3 --config missing.json --tcp-only 3</dev/null > "$E/launcher-nontun.stdout" 2> "$E/launcher-nontun.stderr"
+          result=$?
+          set -e
+          test "$result" = 2 && test ! -s "$E/launcher-nontun.stdout"
+          grep -Fq 'proven in a different network namespace' "$E/launcher-nontun.stderr"
+          cp native/tun/launcher.c native/tun/launch_common.h native/tun/namespace_manager.c product/yavo-proxy-tun-run tests/tun_manager_witness.c tests/tun_launcher_checks.h tests/tun_launcher_tcp_witness.c tests/tun_launcher_udp_witness.c tests/tun_fd_witness.c tests/tun_tcp_witness.c tests/tun_udp_external_witness.c tests/run_tun_tcp_witness.sh tests/run_tun_udp_external_witness.sh "$B/launcher/"
+          cp "$(dirname "$PROXY_ZIG")/LICENSE" "$B/launcher/LICENSE-ZIG.txt"
+          cp "$(dirname "$PROXY_ZIG")/lib/libc/musl/COPYRIGHT" "$B/launcher/COPYRIGHT-MUSL.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$B/launcher/application-commit.txt"
+          (cd "$B/launcher"; sha256sum * > SHA256SUMS)
+          name="tun-launcher-linux-x86_64-${GITHUB_SHA:0:12}.tar.gz"
+          tar -czf "$B/$name" -C "$B" launcher
+          (cd "$B"; sha256sum "$name" > SHA256SUMS)
+          cat "$B/SHA256SUMS"
       - name: All 21 real loopback protocol, routing and pressure regressions
         run: |
           set -euo pipefail
@@ -118,39 +153,7 @@ jobs:
           E="$RUNNER_TEMP/proxy-evidence"
           python3 -B tests/tun_ingress_loopback.py out/yavo-proxy | tee "$E/debug-tun-ingress.json"
           python3 -B tests/tun_ingress_loopback.py out/yavo-proxy-release | tee "$E/release-tun-ingress.json"
-          python3 -B -c 'import json,sys; d,r=[json.load(open(p)) for p in sys.argv[1:]]; assert d["status"]==r["status"]=="passed" and d["cases"]==r["cases"] and d["checks"]==r["checks"]==10' "$E/debug-tun-ingress.json" "$E/release-tun-ingress.json"
-      - name: Build static Linux launcher and independent actual-launcher witnesses
-        run: |
-          set -euo pipefail
-          E="$RUNNER_TEMP/proxy-evidence"
-          B="$RUNNER_TEMP/tun-launcher"
-          mkdir -m700 "$B" "$B/launcher"
-          for item in launcher tun_launcher_tcp_witness tun_launcher_udp_witness; do
-            case "$item" in
-              launcher) source=native/tun/launcher.c; name=yavo-proxy-tun-launch;;
-              *) source=tests/"$item".c; name="$item";;
-            esac
-            "$PROXY_ZIG" cc -target x86_64-linux-musl -std=c17 -Wall -Wextra -Werror -O2 -s -static "$source" -o "$B/launcher/$name" > "$E/$item-build.stdout" 2> "$E/$item-build.stderr"
-            readelf -h -l -d "$B/launcher/$name" > "$B/launcher/$name.elf.txt"
-            grep -q 'Advanced Micro Devices X86-64' "$B/launcher/$name.elf.txt"
-            if grep -Eq 'INTERP|\(NEEDED\)' "$B/launcher/$name.elf.txt"; then exit 1; fi
-          done
-          "$B/launcher/yavo-proxy-tun-launch" --help > "$E/launcher-help.txt"
-          set +e
-          "$B/launcher/yavo-proxy-tun-launch" --tun-fd3 --config missing.json --tcp-only 3</dev/null > "$E/launcher-nontun.stdout" 2> "$E/launcher-nontun.stderr"
-          result=$?
-          set -e
-          test "$result" = 2 && test ! -s "$E/launcher-nontun.stdout"
-          grep -Fq 'proven in a different network namespace' "$E/launcher-nontun.stderr"
-          cp native/tun/launcher.c tests/tun_launcher_checks.h tests/tun_launcher_tcp_witness.c tests/tun_launcher_udp_witness.c tests/tun_fd_witness.c tests/tun_tcp_witness.c tests/tun_udp_external_witness.c tests/run_tun_tcp_witness.sh tests/run_tun_udp_external_witness.sh "$B/launcher/"
-          cp "$(dirname "$PROXY_ZIG")/LICENSE" "$B/launcher/LICENSE-ZIG.txt"
-          cp "$(dirname "$PROXY_ZIG")/lib/libc/musl/COPYRIGHT" "$B/launcher/COPYRIGHT-MUSL.txt"
-          printf '%s\n' "$GITHUB_SHA" > "$B/launcher/application-commit.txt"
-          (cd "$B/launcher"; sha256sum * > SHA256SUMS)
-          name="tun-launcher-linux-x86_64-${GITHUB_SHA:0:12}.tar.gz"
-          tar -czf "$B/$name" -C "$B" launcher
-          (cd "$B"; sha256sum "$name" > SHA256SUMS)
-          cat "$B/SHA256SUMS"
+          python3 -B -c 'import json,sys; d,r=[json.load(open(p)) for p in sys.argv[1:]]; assert d["status"]==r["status"]=="passed" and d["cases"]==r["cases"] and d["checks"]==r["checks"]==12' "$E/debug-tun-ingress.json" "$E/release-tun-ingress.json"
       - name: Verify required test inventory and binary identity
         run: |
           set -euo pipefail

@@ -1,4 +1,4 @@
-use std/{args, os}
+use std/{args, io, os}
 use session
 use config
 use route
@@ -11,7 +11,7 @@ fn run() -> int {
     let usage = "usage: yavo-proxy --upstream-port N [--listen-port N] [--timeout-ms N] [--protocol http|socks5] [--max-dispatch-ms N] [--udp-associate]\n       yavo-proxy --config FILE\n"
     if args.isHelp(argv) { return args.writeHelp(usage) }
     if argv.len() >= 2 && argv[1] == "--tun-ingress" {
-        if argv.len() != 4 || argv[2].len() == 0 || argv[2].startsWith("-") || (argv[3] != "--tcp-only" && argv[3] != "--udp") {
+        if (argv.len() != 4 && (argv.len() != 5 || argv[4] != "--report-routes")) || argv[2].len() == 0 || argv[2].startsWith("-") || (argv[3] != "--tcp-only" && argv[3] != "--udp") {
             eprintln("usage: yavo-proxy --tun-ingress FILE --tcp-only|--udp")
             return 2
         }
@@ -19,7 +19,7 @@ fn run() -> int {
             eprintln(format("config: ${e.code} at byte ${e.offset}"))
             return 2
         }
-        return serveTunIngress(settings, argv[3] == "--udp")
+        return serveTunIngress(settings, argv[3] == "--udp", argv.len() == 5)
     }
     if argv.len() >= 2 && argv[1] == "--config" {
         if argv.len() != 3 || argv[2].len() == 0 || argv[2].startsWith("-") { return args.badUsage(usage) }
@@ -69,23 +69,39 @@ fn run() -> int {
 }
 
 // The very same parsed configuration is used for the actual listener.
-fn serveTunIngress(settings: sink Config, udp: bool) -> int {
+fn serveTunIngress(settings: sink Config, udp: bool, report: bool) -> int {
     if !settings.socks || settings.listenV6 || settings.inbounds.len() != 0 ||
         auth.enabled(settings.credentials) || settings.httpForward || settings.udpAssociate != udp ||
         (udp && (settings.routing.udpExternalSource.len() == 0 || settings.routing.udpTargets.len() == 0)) {
         eprintln("TUN ingress requires a single IPv4 loopback SOCKS5 listener, no ingress auth, and matching explicit UDP policy")
         return 2
     }
-    return serve(settings)
+    if report {
+        if settings.routing.targets.len() < 1 || settings.routing.targets.len() > 16 { return 2 }
+        for target in settings.routing.targets {
+            if !route.isExternal(target) {
+                eprintln("guest routes require explicit nonloopback numeric targets")
+                return 2
+            }
+        }
+    }
+    return serveWithRoutes(settings, report)
 }
 
-fn serve(settings: sink Config) -> int {
+fn serve(settings: sink Config) -> int { return serveWithRoutes(settings, false) }
+
+fn serveWithRoutes(settings: sink Config, report: bool) -> int {
     if route.hasTls(settings.routing) {
         eprintln("TLS outbounds require yavo-proxy-tls --config FILE")
         return 2
     }
     if settings.inbounds.len() != 0 { return multi_startup.serve(settings) }
     let ready = startup.prepare(settings) catch code { return code }
+    if report {
+        for target in settings.routing.targets {
+            io.writeAll(format("route=${route.addressText(target)}\n")) catch _ { return 1 }
+        }
+    }
     let handler = Handler{settings: settings}
     return startup.serve(ready, handler)
 }

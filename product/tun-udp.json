@@ -1,0 +1,1 @@
+{"version":2,"protocol":"socks5","listenPort":0,"timeoutMs":10000,"ipv6":true,"targets":["192.0.2.1:8080"],"udpAssociate":true,"udpExternal":{"sourceIp":"192.0.2.10","targets":["192.0.2.1:8080"]}}

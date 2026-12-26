@@ -31,12 +31,13 @@ int main(int argc,char **argv){
     char observed[64];ns_link("net",owned_child,observed);MUST(memchr(info.net,0,sizeof info.net)&&!strcmp(observed,info.net)&&strcmp(outer,observed));only_interfaces(false);
     expect_launcher_reject(argv[3],policy_file,"--tcp-only",owned_fd,1);
     expect_launcher_reject(argv[3],"nonexistent-launch-policy.json","--udp",owned_fd,1);
-    (void)start_product(argv[3],"--udp");tell(pair[0],'G');
+    test_proxy_exit(argv[3],"--udp");
+    (void)start_product(argv[3],"--udp",true);tell(pair[0],'G');
     Addr peer=rx(origin,data,sizeof data);MUST(same_address(peer,addr(af,egress,0))&&port_of(peer)>0);tx(origin,peer,data,sizeof data);
     Addr empty=rx(origin,data,0);MUST(same_address(peer,empty)&&port_of(peer)==port_of(empty));tx(origin,empty,data,0);
     hear(pair[0],'P');hear(pair[0],'N');idle(forbidden,120);idle(origin,120);
     stop_process(&helper_pid,true);after_product();tell(pair[0],'D');hear(pair[0],'C');
     MUST(close(pair[0])==0);wait_exit(owned_child);verify_release(peer);
     MUST(close(origin)==0&&close(forbidden)==0);ns_link("net",getpid(),observed);MUST(!strcmp(outer,observed));only_interfaces(false);
-    printf("{\"status\":\"passed\",\"checks\":14,\"family\":%s,\"actual_launcher\":true,\"real_tun_udp\":true,\"binary_and_empty\":true,\"exact_source_and_denial\":true,\"old_direct_boundary\":true,\"non_tun_and_same_namespace_rejected\":true,\"wrong_policy_and_missing_config_rejected\":true,\"only_helper_holds_tun\":true,\"term_reaped_both\":true,\"last_tun_close\":true}\n",argv[5]);return 0;
+    printf("{\"status\":\"passed\",\"checks\":15,\"family\":%s,\"actual_launcher\":true,\"real_tun_udp\":true,\"binary_and_empty\":true,\"exact_source_and_denial\":true,\"old_direct_boundary\":true,\"non_tun_and_same_namespace_rejected\":true,\"wrong_policy_and_missing_config_rejected\":true,\"only_helper_holds_tun\":true,\"unexpected_proxy_exit_reaped_helper\":true,\"term_reaped_both\":true,\"last_tun_close\":true}\n",argv[5]);return 0;
 }
