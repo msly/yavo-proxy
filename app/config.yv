@@ -3,6 +3,20 @@ use route
 use auth
 use ip6
 
+pub enum IngressMode { Http, Socks, Mixed }
+
+pub struct Inbound {
+    name: String
+    mode: IngressMode
+    listenPort: int
+    listenV6: bool = false
+    workers: int
+    waiting: int
+    httpForward: bool = false
+    udpAssociate: bool = false
+    udpTargets: Vec[Target] = []
+}
+
 pub struct Config {
     targetPorts: Vec[int]
     listenPort: int
@@ -16,6 +30,7 @@ pub struct Config {
     tcpMaxSessionMs: int = 0
     routing: RoutePlan
     credentials: Credentials
+    inbounds: Vec[Inbound] = []
 }
 
 pub struct ConfigError {
@@ -315,21 +330,189 @@ fn credentials(text: str, span: JsonSpan) -> Credentials ! ConfigError {
     return result
 }
 
+// Separate the explicit UDP allow-list from the shared TCP route table.
+// Used by both the original single v2 inlet and each new named inlet.
+fn udpSubset(text: str, span: JsonSpan, listen: int, allow6: bool, listen6: bool, routing: RoutePlan) -> Vec[Target] ! ConfigError {
+    let selected = try explicitTargets(text, span, listen, allow6, listen6)
+    let first6 = selected[0].ip == 0
+    var targets: Vec[Target] = []
+    for candidate in selected {
+        let index = route.targetIndexOf(routing.targets, candidate)
+        if index == 0 { return err(issue("udp-target-not-authorized", span.start)) }
+        if routing.targets[index - 1].chained { return err(issue("udp-upstream-unsupported", span.start)) }
+        if !route.isLoopback(candidate) { return err(issue("udp-target-loopback", span.start)) }
+        if (candidate.ip == 0) != first6 { return err(issue("udp-target-family", span.start)) }
+        targets.push(routing.targets[index - 1])
+    }
+    return targets
+}
+
+// Root validation remains exactly depth 2 for old configurations. Only
+// the explicitly named inbounds field can select the deeper fixed schema.
+fn rootSlots(text: str, keys: []String) -> Vec[JsonSpan] ! ConfigError {
+    return json.selectObjectStrict(text, keys, 2) catch shallow {
+        if shallow.code != "depth" { return err(issue(shallow.code, shallow.offset)) }
+        let expanded = json.selectObjectStrict(text, keys, 4) catch deeper {
+            // A valid JSON document with a new explicit array can still
+            // report root duplicates/unknown keys after that array. Preserve
+            // the original shallower diagnostic for unrelated old inputs.
+            let named = ["inbounds".toString()]
+            let found = json.selectObject(text, named, 4) catch _ {
+                return err(issue(shallow.code, shallow.offset))
+            }
+            if found[0].start >= 0 { return err(issue(deeper.code, deeper.offset)) }
+            return err(issue(shallow.code, shallow.offset))
+        }
+        if expanded[21].start < 0 { return err(issue(shallow.code, shallow.offset)) }
+        return expanded
+    }
+}
+
+fn inletName(name: str) -> bool {
+    if name.len() < 1 || name.len() > 32 { return false }
+    for i in 0..name.len() {
+        let b = name[i]
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') { continue }
+        if i > 0 && ((b >= '0' && b <= '9') || b == '_' || b == '-') { continue }
+        return false
+    }
+    return true
+}
+
+fn optionalBool(text: str, span: JsonSpan) -> bool ! ConfigError {
+    if span.start < 0 { return false }
+    let spelling = text[span.start..span.end]
+    if spelling == "true" { return true }
+    if spelling == "false" { return false }
+    return err(issue("expected-bool", span.start))
+}
+
+fn parseInbound(text: str, span: JsonSpan, allow6: bool, routing: RoutePlan, idleMs: int) -> Inbound ! ConfigError {
+    let keys = ["name".toString(), "protocol".toString(), "listenPort".toString(), "workers".toString(), "waiting".toString(),
+        "listenIp".toString(), "httpForward".toString(), "udpAssociate".toString(), "udpTargets".toString()]
+    let parts = json.selectObjectStrict(text[span.start..span.end], keys, 2) catch e {
+        return err(issue(e.code, span.start + e.offset))
+    }
+    for i in 0..5 {
+        if parts[i].start < 0 { return err(issue("missing-inbound-key", span.start)) }
+    }
+    let namePos = absoluteSpan(span, parts[0])
+    let name = try stringAt(text, namePos)
+    if !inletName(name) { return err(issue("inbound-name", namePos.start)) }
+    let protocolPos = absoluteSpan(span, parts[1])
+    let protocol = try stringAt(text, protocolPos)
+    var mode: IngressMode = .Http
+    if protocol == "socks5" { mode = .Socks
+    } else if protocol == "mixed" { mode = .Mixed
+    } else if protocol != "http" { return err(issue("protocol", protocolPos.start)) }
+    let portPos = absoluteSpan(span, parts[2])
+    let port = try numberAt(text, portPos.start, portPos.end, 0, 65535)
+    let workersPos = absoluteSpan(span, parts[3])
+    let workers = try numberAt(text, workersPos.start, workersPos.end, 1, 4)
+    let waitingPos = absoluteSpan(span, parts[4])
+    let waiting = try numberAt(text, waitingPos.start, waitingPos.end, 1, 8)
+    var listen6 = false
+    if parts[5].start >= 0 {
+        let ipPos = absoluteSpan(span, parts[5])
+        let ip = try stringAt(text, ipPos)
+        if ip == "::1" {
+            if !allow6 { return err(issue("listen-ipv6-opt-in", ipPos.start)) }
+            listen6 = true
+        } else if ip != "127.0.0.1" { return err(issue("listen-ip", ipPos.start)) }
+    }
+    let local = try optionalBool(text, absoluteSpan(span, parts[6]))
+    if local && mode == .Socks { return err(issue("http-forward-protocol", span.start + parts[6].start)) }
+    let udp = try optionalBool(text, absoluteSpan(span, parts[7]))
+    if udp && mode == .Http { return err(issue("udp-protocol", span.start + parts[7].start)) }
+    if udp && idleMs != 0 { return err(issue("udp-tcp-session-unsupported", span.start + parts[7].start)) }
+    if udp && parts[8].start < 0 { return err(issue("udp-v2-unsupported", span.start + parts[7].start)) }
+    var udpTargets: Vec[Target] = []
+    if parts[8].start >= 0 {
+        let udpPos = absoluteSpan(span, parts[8])
+        if !udp { return err(issue("udp-targets-opt-in", udpPos.start)) }
+        udpTargets = try udpSubset(text, udpPos, port, allow6, listen6, routing)
+    }
+    if port != 0 {
+        var selfTarget = route.targetIndex(routing.targets, route.loopbackIp(), port)
+        if listen6 { selfTarget = route.targetIndex6(routing.targets, ip6.loopback(), port) }
+        if selfTarget != 0 { return err(issue("listener-target-conflict", portPos.start)) }
+        if routing.upstreamPort == port || routing.dnsPort == port { return err(issue("inbound-service-conflict", portPos.start)) }
+    }
+    return Inbound{name: name, mode: mode, listenPort: port, listenV6: listen6, workers: workers, waiting: waiting,
+        httpForward: local, udpAssociate: udp, udpTargets: udpTargets}
+}
+
+fn addInbound(text: str, a: int, b: int, allow6: bool, routing: RoutePlan, idle: int,
+    inbounds: inout Vec[Inbound]) -> () ! ConfigError {
+    if inbounds.len() >= 3 { return err(issue("too-many-inbounds", a)) }
+    let item = try parseInbound(text, JsonSpan{start: a, end: b}, allow6, routing, idle)
+    var workers = item.workers
+    var waiting = item.waiting
+    for earlier in &inbounds {
+        if route.sameAscii(earlier.name, item.name) { return err(issue("duplicate-inbound-name", a)) }
+        if earlier.listenPort != 0 && earlier.listenPort == item.listenPort && earlier.listenV6 == item.listenV6 {
+            return err(issue("duplicate-inbound-endpoint", a))
+        }
+        workers += earlier.workers
+        waiting += earlier.waiting
+    }
+    if workers > 4 || waiting > 8 { return err(issue("inbound-budget", a)) }
+    inbounds.push(item)
+}
+
+// The entire document was already validated by std/json. Split its
+// bounded incoming array at top-level separators only; use the same
+// strict object selector on every record, no independent value parser.
+fn parseInbounds(text: str, span: JsonSpan, allow6: bool, routing: RoutePlan, idle: int) -> Vec[Inbound] ! ConfigError {
+    if text[span.start] != '[' { return err(issue("expected-inbounds-array", span.start)) }
+    let end = span.end - 1
+    var start = span.start + 1
+    while start < end && space(text[start]) { start += 1 }
+    if start == end { return err(issue("no-inbounds", span.start)) }
+    var entries: Vec[Inbound] = []
+    var depth = 0
+    var quoted = false
+    var escaped = false
+    for i in start..end {
+        let c = text[i]
+        if quoted {
+            if escaped { escaped = false
+            } else if c == 92 { escaped = true
+            } else if c == '"' { quoted = false }
+        } else if c == '"' { quoted = true
+        } else if c == '{' || c == '[' { depth += 1
+        } else if c == '}' || c == ']' { depth -= 1
+        } else if c == ',' && depth == 0 {
+            try addInbound(text, start, i, allow6, routing, idle, &entries)
+            start = i + 1
+        }
+    }
+    try addInbound(text, start, end, allow6, routing, idle, &entries)
+    return entries
+}
+
 // The original six fields are required; optional policies never trigger
 // implicit configuration discovery, system host lookup, schema fallback,
 // or merging with the legacy CLI.
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString(), "udpTargets".toString()]
-    let slots = json.selectObjectStrict(text, keys, 2) catch e { return err(issue(e.code, e.offset)) }
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString(), "udpTargets".toString(), "inbounds".toString()]
+    let slots = try rootSlots(text, keys)
+    let named = slots[21].start >= 0
     for i in 0..4 {
-        if slots[i].start < 0 { return err(issue("missing-key", 0)) }
+        if slots[i].start < 0 && !(named && (i == 1 || i == 2)) { return err(issue("missing-key", 0)) }
     }
     let v = slots[0]
     let version = text[v.start..v.end]
     let multi = version == "2"
     if !multi && version != "1" { return err(issue("version", v.start)) }
+    if named {
+        if !multi { return err(issue("inbounds-v2-only", slots[21].start)) }
+        for i in [1, 2, 7, 12, 18, 20] {
+            if slots[i].start >= 0 { return err(issue("inbounds-exclusive", slots[i].start)) }
+        }
+    }
     if multi {
         // Old v1 fields are never accepted as implicit v2 permission.
         if slots[4].start >= 0 || slots[5].start >= 0 { return err(issue("version", v.start)) }
@@ -338,9 +521,13 @@ pub fn parse(text: str) -> Config ! ConfigError {
         if slots[4].start < 0 || slots[5].start < 0 { return err(issue("missing-key", 0)) }
         if slots[15].start >= 0 { return err(issue("version-target-schema", slots[15].start)) }
     }
-    let protocol = try stringAt(text, slots[1])
-    if protocol != "http" && protocol != "socks5" { return err(issue("protocol", slots[1].start)) }
-    let listen = try numberAt(text, slots[2].start, slots[2].end, 0, 65535)
+    var protocol = String{}
+    var listen = 0
+    if !named {
+        protocol = try stringAt(text, slots[1])
+        if protocol != "http" && protocol != "socks5" { return err(issue("protocol", slots[1].start)) }
+        listen = try numberAt(text, slots[2].start, slots[2].end, 0, 65535)
+    }
     let ms = try numberAt(text, slots[3].start, slots[3].end, 50, 60000)
     var allow6 = false
     var listen6 = false
@@ -390,19 +577,7 @@ pub fn parse(text: str) -> Config ! ConfigError {
     if slots[20].start >= 0 {
         let span = slots[20]
         if !multi || !udp { return err(issue("udp-targets-opt-in", span.start)) }
-        // A separate bounded, exact subset of the ordinary TCP plan.
-        // The single upstream datagram socket uses exactly one family;
-        // the client-side socket is dictated by the TCP control family.
-        let selected = try explicitTargets(text, span, listen, allow6, listen6)
-        let first6 = selected[0].ip == 0
-        for candidate in selected {
-            let index = route.targetIndexOf(routing.targets, candidate)
-            if index == 0 { return err(issue("udp-target-not-authorized", span.start)) }
-            if routing.targets[index - 1].chained { return err(issue("udp-upstream-unsupported", span.start)) }
-            if !route.isLoopback(candidate) { return err(issue("udp-target-loopback", span.start)) }
-            if (candidate.ip == 0) != first6 { return err(issue("udp-target-family", span.start)) }
-            routing.udpTargets.push(routing.targets[index - 1])
-        }
+        routing.udpTargets = try udpSubset(text, span, listen, allow6, listen6, routing)
     }
     let policy = try tcpSession(text, slots[10], ms)
     if udp && policy.idleMs != 0 { return err(issue("udp-tcp-session-unsupported", slots[10].start)) }
@@ -432,8 +607,10 @@ pub fn parse(text: str) -> Config ! ConfigError {
     }
     routing.hostAliases = aliases
     let ingress = try credentials(text, slots[16])
+    var inbounds: Vec[Inbound] = []
+    if named { inbounds = try parseInbounds(text, slots[21], allow6, routing, policy.idleMs) }
     return Config{targetPorts: ports, listenPort: listen, listenV6: listen6, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch, udpAssociate: udp, httpForward: httpForward,
-        tcpIdleMs: policy.idleMs, tcpMaxSessionMs: policy.maxSessionMs, routing: routing, credentials: ingress}
+        tcpIdleMs: policy.idleMs, tcpMaxSessionMs: policy.maxSessionMs, routing: routing, credentials: ingress, inbounds: inbounds}
 }
 
 // Exactly one explicitly selected regular input. Read at most 8192+1 bytes

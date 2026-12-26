@@ -1,4 +1,4 @@
-use std/{net, netserve, tcp}
+use std/{net, netserve, sync, tcp}
 use protocol
 use relay
 use socks5
@@ -155,9 +155,10 @@ struct PlainHttp: HttpPolicy {
     }
 }
 
-pub fn serveOneWith[P: HttpPolicy](client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, forwardEnabled: bool, credentials: Credentials, policy: P) {
+fn serveStartWith[P: HttpPolicy](client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, forwardEnabled: bool, credentials: Credentials, policy: P, first: int) {
     let end = budget.handshakeEnd
     var head: Vec[byte] = []
+    if first >= 0 { head.push(byte(first)) }
     var part: Vec[byte] = []
     part.reserve(512)
     while head.len() < protocol.headLimit() {
@@ -189,14 +190,60 @@ pub fn serveOneWith[P: HttpPolicy](client: Stream, allowed: []int, routing: Rout
     }
 }
 
+pub fn serveOneWith[P: HttpPolicy](client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, forwardEnabled: bool, credentials: Credentials, policy: P) {
+    serveStartWith(client, allowed, routing, budget, forwardEnabled, credentials, policy, -1)
+}
+
+fn makeBudget(timeoutMs: int, maxSessionMs: int, idleMs: int) -> Budget {
+    let start = tcp.nowMs()
+    let end = start + timeoutMs
+    var hard = end
+    if maxSessionMs > 0 { hard = start + maxSessionMs }
+    return Budget{handshakeEnd: end, hardEnd: hard, idleMs: idleMs}
+}
+
+pub struct IngressState {
+    stopping: bool = false
+    failedIndex: int = -1
+    failureIo: int = -1
+}
+
+pub struct MultiHandler: StreamHandler {
+    shared: Arc[Config]
+    state: Arc[Mutex[IngressState]]
+    index: int
+
+    fn handle(self, stream: Stream) -> ServeAction {
+        // Once a sibling reports failure, queued streams are dropped
+        // instead of beginning another session. Active handlers keep
+        // their original finite budget; no unsafe forced cancellation.
+        with g = self.state.lock() {
+            if g.stopping { return .Stop }
+        }
+        let inlet: &Inbound = &self.shared.inbounds[self.index]
+        let budget = makeBudget(self.shared.timeoutMs, self.shared.tcpMaxSessionMs, self.shared.tcpIdleMs)
+        var first = -1
+        var socks = inlet.mode == .Socks
+        if inlet.mode == .Mixed {
+            let prefix = relay.readExact(stream, 1, budget.handshakeEnd) catch _ { return .Continue }
+            first = int(prefix[0])
+            socks = first == 5
+        }
+        if socks {
+            socks5.serveInbound(stream, self.shared.targetPorts, self.shared.routing, budget,
+                inlet.udpAssociate, inlet.udpTargets, self.shared.credentials, first)
+        } else {
+            serveStartWith(stream, self.shared.targetPorts, self.shared.routing, budget,
+                inlet.httpForward, self.shared.credentials, PlainHttp{}, first)
+        }
+        return .Continue
+    }
+}
+
 pub struct Handler: StreamHandler {
     settings: Config
     fn handle(self, stream: Stream) -> ServeAction {
-        let start = tcp.nowMs()
-        let end = start + self.settings.timeoutMs
-        var hard = end
-        if self.settings.tcpMaxSessionMs > 0 { hard = start + self.settings.tcpMaxSessionMs }
-        let budget = Budget{handshakeEnd: end, hardEnd: hard, idleMs: self.settings.tcpIdleMs}
+        let budget = makeBudget(self.settings.timeoutMs, self.settings.tcpMaxSessionMs, self.settings.tcpIdleMs)
         if self.settings.socks {
             socks5.serveOne(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.udpAssociate, self.settings.credentials)
         } else {

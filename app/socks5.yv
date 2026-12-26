@@ -192,11 +192,21 @@ pub interface SocksPolicy {
     fn socks(self, client: Stream, routing: RoutePlan, decision: Decision, budget: Budget)
 }
 
-pub fn serveOneWith[P: SocksPolicy](client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, udpEnabled: bool, credentials: Credentials, policy: P) {
+fn serveStartWith[P: SocksPolicy](client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, udpEnabled: bool,
+    udpTargets: []Target, credentials: Credentials, policy: P, first: int) {
     let end = budget.handshakeEnd
-    let greeting = relay.readExact(client, 2, end) catch _ { return }
-    if greeting[0] != 5 { return }
-    let methods = relay.readExact(client, int(greeting[1]), end) catch _ { return }
+    var version = first
+    var count = 0
+    if first < 0 {
+        let greeting = relay.readExact(client, 2, end) catch _ { return }
+        version = int(greeting[0])
+        count = int(greeting[1])
+    } else {
+        let length = relay.readExact(client, 1, end) catch _ { return }
+        count = int(length[0])
+    }
+    if version != 5 { return }
+    let methods = relay.readExact(client, count, end) catch _ { return }
     let method = chooseMethod(methods, auth.enabled(credentials))
     let chosen: Vec[byte] = [5, method]
     let ms = relay.remaining(end) catch _ { return }
@@ -222,13 +232,13 @@ pub fn serveOneWith[P: SocksPolicy](client: Stream, allowed: []int, routing: Rou
             return
         }
         if routing.multiAddress {
-            if routing.udpTargets.len() == 0 {
+            if udpTargets.len() == 0 {
                 fail(client, 7)
                 return
             }
             // The loader enforces this subset; also reject an inconsistent
             // plan if a future internal policy constructs one directly.
-            for target in routing.udpTargets {
+            for target in udpTargets {
                 let index = route.targetIndexOf(routing.targets, target)
                 if index == 0 || routing.targets[index - 1].chained ||
                     (target.ip == 0 && !routing.ipv6) {
@@ -240,8 +250,8 @@ pub fn serveOneWith[P: SocksPolicy](client: Stream, allowed: []int, routing: Rou
                 fail(client, 1)
                 return
             }
-            let udp = udp_assoc.requestV2(head, address, peer, routing.udpTargets, routing.ipv6)
-            serveUdp(client, udp, routing.udpTargets, routing.ipv6, false, end)
+            let udp = udp_assoc.requestV2(head, address, peer, udpTargets, routing.ipv6)
+            serveUdp(client, udp, udpTargets, routing.ipv6, false, end)
         } else {
             if routing.upstreamPort != 0 || routing.upstreamTargets.len() != 0 {
                 fail(client, 7)
@@ -259,6 +269,10 @@ pub fn serveOneWith[P: SocksPolicy](client: Stream, allowed: []int, routing: Rou
     }
 
     policy.socks(client, routing, decision, budget)
+}
+
+pub fn serveOneWith[P: SocksPolicy](client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, udpEnabled: bool, credentials: Credentials, policy: P) {
+    serveStartWith(client, allowed, routing, budget, udpEnabled, routing.udpTargets, credentials, policy, -1)
 }
 
 struct PlainSocks: SocksPolicy {
@@ -285,4 +299,11 @@ struct PlainSocks: SocksPolicy {
 
 pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, udpEnabled: bool, credentials: Credentials) {
     serveOneWith(client, allowed, routing, budget, udpEnabled, credentials, PlainSocks{})
+}
+
+// Mixed ingress has already consumed exactly one octet. The caller also
+// explicitly supplies the inlet's authorized UDP target subset.
+pub fn serveInbound(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget,
+    udpEnabled: bool, udpTargets: []Target, credentials: Credentials, first: int) {
+    serveStartWith(client, allowed, routing, budget, udpEnabled, udpTargets, credentials, PlainSocks{}, first)
 }

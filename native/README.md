@@ -12,7 +12,7 @@
 curl --noproxy '' --proxytunnel -x http://127.0.0.1:18081 http://127.0.0.1:18080/
 ```
 
-将示例 protocol 改成 socks5 时，使用 curl --noproxy '' --socks5-hostname 127.0.0.1:18081 http://127.0.0.1:18080/。名称用于 TLS SNI/证书验证，而不是 DNS 搜索。CA 路径必须在固定工作目录内，不跟随链接；仅一个 CA PEM、有大小上限，禁止隐式系统信任和明文/直连回退。允许 TLS 1.2/1.3，要求明确 DNS SAN（不接受仅 CN 或通配匹配）。同机入站授权、目标白名单、命名目标、受控 DNS、IPv6 目标及入站认证仍由既有规则处理；这个入口要求所有目标走一个明确配置的 IPv4 回环上游，拒绝 direct、UDP 和普通 HTTP forward。上游 SOCKS5 使用 NO AUTH，未实现客户端证书或上游口令认证。
+将示例 protocol 改成 socks5 时，使用 curl --noproxy '' --socks5-hostname 127.0.0.1:18081 http://127.0.0.1:18080/。名称用于 TLS SNI/证书验证，而不是 DNS 搜索。CA 路径必须在固定工作目录内，不跟随链接；仅一个 CA PEM、有大小上限，禁止隐式系统信任和明文/直连回退。允许 TLS 1.2/1.3，要求明确 DNS SAN（不接受仅 CN 或通配匹配）。同机入站授权、目标白名单、命名目标、受控 DNS、IPv6 目标及入站认证仍由既有规则处理；这个入口要求所有目标走一个明确配置的 IPv4 回环上游，拒绝 direct、UDP、普通 HTTP forward 及普通多入口 `inbounds` 格式。上游 SOCKS5 使用 NO AUTH，未实现客户端证书或上游口令认证。
 
 ## 实现和验收边界
 

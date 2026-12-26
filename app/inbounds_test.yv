@@ -1,0 +1,32 @@
+use config
+use route
+
+fn denied(text: str, cause: str) -> bool {
+    let _ = config.parse(text) catch e { return e.code == cause }
+    return false
+}
+
+fn main() {
+    let root = "{\"version\":2,\"timeoutMs\":1000,\"ipv6\":true,\"targets\":[\"127.0.0.1:6281\",\"[::1]:6281\"],\"routes\":{\"127.0.0.1:6281\":\"direct\",\"[::1]:6281\":\"direct\"}"
+    let a = "{\"name\":\"web\",\"protocol\":\"http\",\"listenPort\":0,\"workers\":1,\"waiting\":2}"
+    let b = "{\"name\":\"socks\",\"protocol\":\"socks5\",\"listenIp\":\"::1\",\"listenPort\":0,\"workers\":1,\"waiting\":2,\"udpAssociate\":true,\"udpTargets\":[\"[::1]:6281\"]}"
+    let c = "{\"name\":\"both\",\"protocol\":\"mixed\",\"listenPort\":0,\"workers\":2,\"waiting\":4,\"udpAssociate\":true,\"udpTargets\":[\"127.0.0.1:6281\"],\"httpForward\":true}"
+    let text = format("${root},\"inbounds\":[${a},${b},${c}]}")
+    let parsed = config.parse(text) catch _ { panic("explicit inbounds") }
+    assert(parsed.inbounds.len() == 3)
+    assert(parsed.inbounds[0].mode == .Http && !parsed.inbounds[0].listenV6 && !parsed.inbounds[0].udpAssociate)
+    assert(parsed.inbounds[1].mode == .Socks && parsed.inbounds[1].listenV6)
+    assert(parsed.inbounds[1].udpTargets.len() == 1 && parsed.inbounds[1].udpTargets[0].ip == 0)
+    assert(parsed.inbounds[2].mode == .Mixed && parsed.inbounds[2].httpForward && parsed.inbounds[2].workers == 2)
+    assert(parsed.inbounds[2].udpTargets[0].ip == route.loopbackIp() && parsed.routing.udpTargets.len() == 0)
+    assert(denied(format("${root},\"inbounds\":[${a},${a}]}"), "duplicate-inbound-name"))
+    let tooBig = "{\"name\":\"weight\",\"protocol\":\"socks5\",\"listenPort\":0,\"workers\":4,\"waiting\":8}"
+    assert(denied(format("${root},\"inbounds\":[${a},${tooBig}]}"), "inbound-budget"))
+    assert(denied(format("${root},\"inbounds\":[${a}],\"protocol\":\"http\"}"), "inbounds-exclusive"))
+    assert(denied(format("${root},\"inbounds\":[]}"), "no-inbounds"))
+    assert(denied(format("${root},\"inbounds\":[${a}],\"unlisted\":0}"), "unknown-key"))
+    assert(denied(format("${root},\"inbounds\":[${a}],\"inbounds\":[${b}]}"), "duplicate-key"))
+    let old = config.parse("{\"version\":1,\"protocol\":\"socks5\",\"listenPort\":0,\"timeoutMs\":1000,\"targetIp\":\"127.0.0.1\",\"targetPorts\":[6281]}") catch _ { panic("old single inlet") }
+    assert(old.inbounds.len() == 0 && old.socks)
+    println("named inbounds: strict shared route, mode, own UDP subset and explicit global quota contracts passed")
+}

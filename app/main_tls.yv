@@ -113,6 +113,10 @@ fn run() -> int {
         eprintln(format("config: ${e.code} at byte ${e.offset}"))
         return 2
     }
+    if settings.inbounds.len() != 0 {
+        eprintln("TLS upstream does not support multiple inbounds")
+        return 2
+    }
     if settings.httpForward || settings.udpAssociate || settings.routing.upstreamPort == 0 {
         eprintln("TLS upstream requires CONNECT-only TCP and explicit upstream")
         return 2

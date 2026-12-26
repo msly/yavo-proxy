@@ -2,6 +2,6 @@
   "version": 1,
   "appRoot": "app",
   "entries": [{"name": "proxy", "path": "main.yv"}],
-  "tests": [{"path": "protocol_test.yv"}, {"path": "socks5_test.yv"}, {"path": "config_test.yv"}, {"path": "relay_test.yv"}, {"path": "udp_assoc_test.yv"}, {"path": "routes_test.yv"}, {"path": "session_policy_test.yv"}, {"path": "host_alias_test.yv"}, {"path": "http_forward_test.yv"}, {"path": "dns_test.yv"}, {"path": "endpoint_test.yv"}, {"path": "auth_test.yv"}, {"path": "ip6_test.yv"}, {"path": "dns6_test.yv"}, {"path": "udp_v2_test.yv"}],
+  "tests": [{"path": "protocol_test.yv"}, {"path": "socks5_test.yv"}, {"path": "config_test.yv"}, {"path": "relay_test.yv"}, {"path": "udp_assoc_test.yv"}, {"path": "routes_test.yv"}, {"path": "session_policy_test.yv"}, {"path": "host_alias_test.yv"}, {"path": "http_forward_test.yv"}, {"path": "dns_test.yv"}, {"path": "endpoint_test.yv"}, {"path": "auth_test.yv"}, {"path": "ip6_test.yv"}, {"path": "dns6_test.yv"}, {"path": "udp_v2_test.yv"}, {"path": "inbounds_test.yv"}],
   "deps": []
 }

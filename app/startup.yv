@@ -9,15 +9,15 @@ pub struct Startup {
     address: String
 }
 
-fn createServer(dispatch: int) -> Server ! tcp.Error {
-    if dispatch > 0 { return netserve.createRejecting(2, 4, dispatch) }
-    return netserve.create(2, 4)
+fn createServer(dispatch: int, workers: int, waiting: int) -> Server ! tcp.Error {
+    if dispatch > 0 { return netserve.createRejecting(workers, waiting, dispatch) }
+    return netserve.create(workers, waiting)
 }
 
-pub fn prepare(settings: Config) -> Startup ! int {
+pub fn prepareParts(settings: Config, listen6: bool, port: int, workers: int, waiting: int) -> Startup ! int {
     var listenIp = "127.0.0.1"
-    if settings.listenV6 { listenIp = "::1" }
-    let listener = net.bind(Endpoint{ip: listenIp.toString(), port: settings.listenPort}) catch _ {
+    if listen6 { listenIp = "::1" }
+    let listener = net.bind(Endpoint{ip: listenIp.toString(), port: port}) catch _ {
         eprintln("listen failed")
         return err(1)
     }
@@ -26,18 +26,22 @@ pub fn prepare(settings: Config) -> Startup ! int {
         return err(1)
     }
     var selfTarget = route.targetIndex(settings.routing.targets, route.loopbackIp(), bound)
-    if settings.listenV6 { selfTarget = route.targetIndex6(settings.routing.targets, ip6.loopback(), bound) }
+    if listen6 { selfTarget = route.targetIndex6(settings.routing.targets, ip6.loopback(), bound) }
     if selfTarget != 0 || settings.routing.upstreamPort == bound || settings.routing.dnsPort == bound {
         eprintln("upstream must not be the listener")
         return err(2)
     }
-    let server = createServer(settings.maxDispatchMs) catch _ {
+    let server = createServer(settings.maxDispatchMs, workers, waiting) catch _ {
         eprintln("server setup failed")
         return err(1)
     }
     var address = format("127.0.0.1:${bound}")
-    if settings.listenV6 { address = format("[::1]:${bound}") }
+    if listen6 { address = format("[::1]:${bound}") }
     return Startup{server: server, listener: listener, address: address}
+}
+
+pub fn prepare(settings: Config) -> Startup ! int {
+    return prepareParts(settings, settings.listenV6, settings.listenPort, 2, 4)
 }
 
 pub fn serve[H: StreamHandler](startup: Startup, handler: H) -> int {

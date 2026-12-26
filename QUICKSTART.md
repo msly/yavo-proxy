@@ -92,7 +92,7 @@ curl -qfsS --noproxy '' --proxy 'http://[::1]:18081' 'http://[::1]:18080/probe.t
 ## 3. 使用自己的配置
 
 用 `umask 077` 创建私有配置文件并通过 `--config FILE` 启动；不要混用 CLI 选项。
-默认监听 127.0.0.1；显式 v2 IPv6 模式可改为仅 ::1，一条监听只有一种协议。
+默认监听 127.0.0.1；显式 v2 IPv6 模式可改为仅 ::1。旧单入口只有一种协议；v2 可选具名多入口或明确的 mixed 模式。
 显式 v2 才可授权非回环数值目标（IPv6 还需 ipv6:true），每项精确 endpoint:port，最多16项，逐目标指定 direct 或本机
 受信 SOCKS5 上游。v2 未在真实非回环网络拨号验收；实测只连接自建回环，
 IPv4 非回环边界用合成连接守卫核对参数；IPv6 非回环仅验证纯配置/选择，均未出网。不允许任意目标或公共代理。
@@ -117,6 +117,7 @@ IPv4 非回环边界用合成连接守卫核对参数；IPv6 非回环仅验证�
 | httpForward | HTTP 单请求 GET/HEAD 明确 opt-in；CONNECT 不改变 |
 | udpAssociate | SOCKS5 显式 opt-in、精确回环 UDP 源及后端；v1 用原端口表，v2 还需 udpTargets |
 | udpTargets | 仅 v2 + udpAssociate:true；非空同族 direct 回环数值端点子集，必须已在 targets/routes 授权 |
+| inbounds（v2） | 独立具名的 1..3 个回环入口（http/socks5/mixed），显式 workers/waiting 全局合计≤4/8；共享根目标/认证/路由，不能混根监听字段 |
 | maxDispatchMs | 满队列新连接关闭、超龄在出队时丢弃；不是硬准入期限 |
 | tcpSession | 明确双向进展共享 idleMs 与有限 maxSessionMs；仅 TCP 隧道 |
 | auth | 可选单用户本机入口鉴权，不放宽目标白名单 |
@@ -126,9 +127,23 @@ IPv4 非回环边界用合成连接守卫核对参数；IPv6 非回环仅验证�
 UDP 客户端需先绑定源 socket，在关联请求声明与 TCP 对端相同的回环 IP 和非零 UDP 源端口；
 不接受全零提示、不学习首包源。默认仍拒绝，不做 UDP DNS，不透过 SOCKS/TLS 上游。
 
+如果同一进程需要 HTTP 与 SOCKS5 两个端口，v2 使用具名 `inbounds`，
+代替根 `protocol`、`listenPort`，例如（仍保留根 `targets/routes/timeoutMs`）：
+
+```json
+"inbounds": [
+  {"name":"web","protocol":"http","listenPort":18081,"workers":1,"waiting":2},
+  {"name":"socks","protocol":"socks5","listenPort":18082,"workers":1,"waiting":2}
+]
+```
+
+每入口可以明确选择 `mixed` 和自己的 HTTP forward/UDP 子集；完整配置见 REFERENCE.md。
+实际输出 `listen.web=127.0.0.1:18081` 与 `listen.socks=127.0.0.1:18082`，
+已配置所有端点后才启动线程。仅回环。正常 SIGTERM 并不保证排空，错误退出后旧端口可能受内核 TCP 状态影响暂不可立即复绑。
+
 完整字段范围、拒绝条件、错误分类与实际证据见随包 REFERENCE.md。
 v1/v2 旧行为不变；配置严格拒绝未知键、重复键、错类型和尾随数据；
-不自动读取用户目录或系统 DNS 配置。默认2个 worker、4个用户态排队位置。
+不自动读取用户目录或系统 DNS 配置。旧单入口默认2个 worker、4个用户态排队位置。
 持续流量不会改变原先默认绝对期限；显式 TCP 长会话支持有界最长1小时。
 HTTPS 是标准 CONNECT/SOCKS 隧道上的不透明 TLS 透传，证书校验仍由客户端完成，
 没有原生 TLS 终结。显式 v2 UDP 支持同族回环后端（可与客户端地址族不同），不支持混合家族后端、非回环 UDP、域名 UDP 或经上游/TLS 的 UDP。尚未实现或验收：TUN、其他代理协议、

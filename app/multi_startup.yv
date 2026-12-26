@@ -1,0 +1,63 @@
+use std/{io, net, netserve, sync, tcp}
+use config
+use session
+use startup
+
+fn stopAll(ready: &Vec[Startup]) {
+    for i in 0..(*ready).len() { netserve.stop((*ready)[i].server) }
+}
+
+fn serveInlet(ready: &Vec[Startup], shared: sink Arc[Config], state: sink Arc[Mutex[IngressState]], index: int) {
+    let handler = MultiHandler{shared: shared, state: state.clone(), index: index}
+    netserve.serve((*ready)[index].server, (*ready)[index].listener, handler, 100) catch e {
+        with g = state.lock() {
+            if g.failedIndex < 0 {
+                g.failedIndex = index
+                match e {
+                    .Io(code) => g.failureIo = code
+                    _ => {}
+                }
+            }
+            g.stopping = true
+        }
+        stopAll(ready)
+        return
+    }
+    with g = state.lock() { g.stopping = true }
+    stopAll(ready)
+}
+
+pub fn serve(settings: sink Config) -> int {
+    var ready: Vec[Startup] = []
+    var lines = String{}
+    for i in 0..settings.inbounds.len() {
+        let inlet: &Inbound = &settings.inbounds[i]
+        let bound = startup.prepareParts(settings, inlet.listenV6, inlet.listenPort, inlet.workers, inlet.waiting) catch code {
+            return code
+        }
+        lines.push(format("listen.${inlet.name}=${bound.address}\n"))
+        ready.push(bound)
+    }
+    // No readiness announcement until every listener and server exists.
+    // A bind or output error drops local owners before starting threads.
+    let shared = Arc(settings)
+    let state = Arc(Mutex(IngressState{}))
+    io.writeAll(lines) catch _ { return 1 }
+    scope {
+        for i in 0..ready.len() { spawn serveInlet(&ready, shared.clone(), state.clone(), i) }
+    }
+    var failed = -1
+    var code = -1
+    with g = state.lock() {
+        failed = g.failedIndex
+        code = g.failureIo
+    }
+    if failed >= 0 {
+        let inlet: &Inbound = &shared.inbounds[failed]
+        if code >= 0 {
+            eprintln(format("inbound ${inlet.name}: serve failed (io ${code})"))
+        } else { eprintln(format("inbound ${inlet.name}: serve failed")) }
+        return 1
+    }
+    return 0
+}

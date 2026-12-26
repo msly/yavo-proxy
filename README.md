@@ -40,7 +40,7 @@ curl -qfsS --noproxy '' --proxy http://127.0.0.1:18081 --proxytunnel \
 # hello through yavo-proxy
 ```
 
-在 SOCKS5 模式下，不需修改演示后端：先停止上面的代理，再启动独立的监听器（一个监听端口只有一种协议）。
+在 SOCKS5 模式下，不需修改演示后端：先停止上面的代理，再启动独立的监听器（旧 CLI 单入口只有一种协议；显式 v2 named/mixed 见下文）。
 
 ```sh
 ./out/yavo-proxy --upstream-port 18080 --listen-port 18081 --protocol socks5
@@ -335,7 +335,7 @@ HTTP CONNECT 和 SOCKS5 的负载本来就是不透明的二进制 TCP，因此�
 ## 模块与协议
 
 - `app/config.yv` 使用 `std/json.selectObjectStrict` 和有界 `std/input` 解析显式配置（根对象深度仍为 2，嵌套选择也严格）；`app/route.yv` 负责两个协议共同使用的精确授权及显式出站选择，不对外部地址提供兜底路径。
-- `app/main.yv` 校验参数或读取完整配置后才用 `std/netserve` 监听：2 个处理连接的 worker、4 个等待位置。默认为 `create`，队列满时 accept 生产者最多再持有 1 个已接入等待发送的连接；显式派发年龄选项改用 `createRejecting`，不在满队列上阻塞发送。不计 OS 的监听队列。
+- 无 `inbounds` 的原 `app/main.yv` 校验参数或读取完整配置后才用 `std/netserve` 监听：2 个处理连接的 worker、4 个等待位置。默认为 `create`，队列满时 accept 生产者最多再持有 1 个已接入等待发送的连接；显式派发年龄选项改用 `createRejecting`，不在满队列上阻塞发送。不计 OS 的监听队列。
 - `app/protocol.yv` 是不访问网络的判定器：接受 `CONNECT 127.0.0.1:<授权端口> HTTP/1.1` 或显式配置的完整名称 authority，要求恰有一个相同的 `Host`。头上限 4096 字节，含末尾 `CRLFCRLF`；ASCII 字段名、无折行、CONNECT 无请求体，拒绝 `Content-Length` 和 `Transfer-Encoding`，其他合法 CONNECT 头字段不转发。显式普通 GET/HEAD 与响应共用字段语法，遵循上述严格重建及单响应分帧限制。
 - `app/session.yv` 增量读取请求。只对获准的目标选择出站，CONNECT 在 direct 成功或 SOCKS5 上游完整接受后才回复200；普通 HTTP 仅转发经过校验的真实最终响应状态；CONNECT 终止符后的已读字节属于隧道载荷，不丢弃、不再次解释；普通 GET/HEAD 已读后缀拒绝，后续字节不读取或转送。
 - `app/socks5.yv` 实现独立 SOCKS5 握手：按长度增量读取（greeting/methods/request/address，不含额外认证的原合法字段结构上限519字节；RFC1929 子协商额外最多513字节），不预读隧道载荷；默认 NO AUTHENTICATION (`0x00`)，显式 `auth` 则仅 USER/PASS (`0x02`)，完成认证后执行 CONNECT (`0x01`)，IPv4 或显式启用的 IPv6 目标必须精确匹配启动授权表；域名型 CONNECT 仅完整匹配显式 TCP 名称别名后选择数值端点。对已知但不支持的地址类型解析完整有界长度后拒绝；仅命中显式动态名称并完成协议校验时，出站模块调用独立 `app/dns.yv` 的有界本机 TCP 查询。两种入站协议共享 `relay.exchangeSession`；默认使用原有绝对期限转发循环，显式选择长会话策略才使用共享进展时钟。
@@ -356,13 +356,13 @@ HTTP CONNECT 和 SOCKS5 的负载本来就是不透明的二进制 TCP，因此�
 - **握手仍用原 `timeoutMs`（50..60000ms）**，含入站协议、拨号、配置的 SOCKS5 上游协商、成功回复，以及 HTTP 握手时已读的第一段隧道载荷转发。硬上限 `maxSessionMs` 从 worker 开始处理起计，含握手，绝不因活跃而刷新；不含排队。即使流量源源不断，也不会一直占据 worker。
 - 握手完成后，一个局部互斥时钟共享两个转发方向的单调进展。**仅成功写出非空整块**才刷新空闲时间，读到数据、轮询超时、握手字节和 FIN 均不续期。这里“写出”是成功交给本机 TCP 栈而非证明远端应用已消费/ACK；积压缓冲真正堵住后不再续期。单方向真实流量足以保持另一方向静默时的隧道。EOF 仍只半关闭对端写方向，另一方向可继续。
 - 使用现有 `net.readInto` 对无数据的超时做最多 100ms 的阻塞等待后重查共享时钟，非忙等；两个方向各有一个 8192B 缓冲，互斥区不执行阻塞 I/O。每次整块写开始时冻结当时剩余 idle/hard 时间；它失败可能已有前缀被发送，**不复送**，任一方向出错后不再启动新传输。其他方向的后续进展不能延长已阻塞的写入，这可能导致保守提前结束，不能当成精确的部分发送超时。已进入运行时的读写不得不等其原有限预算结束，作用域结束前不强行关借出的 socket、杀线程或保证硬实时取消；观察停止前已经在途的字节可能到达。无网络 I/O 持锁。
-- 默认模式仍走原循环，无共享会话时钟或周期性探测开销；队列/FD/路由授权维持原安全边界。显式策略以两个现有线程和一个局部互斥对象换取共享进展判断，不宣称零成本或吞吐提升。长会话仍限制在两个 worker 内；建议按负载考虑已有过载拒绝方案。
+- 默认模式仍走原循环，无共享会话时钟或周期性探测开销；队列/FD/路由授权维持原安全边界。显式策略以两个现有线程和一个局部互斥对象换取共享进展判断，不宣称零成本或吞吐提升。原单监听长会话仍限制在两个 worker 内；建议按负载考虑已有过载拒绝方案。
 
 `tests/sessions_loopback.py` 独立验收此前 60 秒以内的绝对期限、握手阶段截断、新策略的空闲和硬截止、单方向活跃、半关闭、写阻塞与错误释放、8 FD 下同进程恢复，并以同一产物的独立回环直连和具名 SOCKS 上游两个下载各持续 61.5 秒以上，校验完整二进制内容和路径。记录 Linux 进程 CPU、RSS/FD 与时间，不把这些观测当成分配量或跨平台证明。
 
 ### 资源边界与过载策略
 
-当前版本继续固定 worker/队列容量。以下是默认阻塞模式的既有 P4 资源边界（未开启新选项）：
+无 `inbounds` 时继续固定 worker/队列容量。以下是原单监听默认阻塞模式的既有 P4 资源边界（未开启新选项）：
 
 | 层级 | 策略与本机证据 |
 |---|---|
@@ -442,6 +442,44 @@ SOCKS5 回应：协商阶段无支持的方法时 `05 ff` 后关闭；错误版�
 
 `tests/udp_loopback.py` 与 `tests/udp_v2_loopback.py` 是可直接运行的自建客户端和真实回环后端，不需要外部服务器。v2 覆盖同端口不同 IPv4 地址、双族四种组合、真实 BND、绝对期限、空/NUL/8192字节、错误源与未授权响应、9-FD 部分构造及同进程重试；旧 v1 断言原样保留。TLS 独立入口仍明确拒绝任何 UDP。
 
+### 显式一个进程多个具名入站（v2）
+
+只需运行一个普通代理进程，即可分别让 HTTP、SOCKS5 客户端和明确启用
+mixed 的客户端连接自己的入口。例如，已准备好自有回环 TCP/UDP 后端
+`127.0.0.1:18080` 和 `[::1]:18080`，将以下保存为 `inbounds.json`：
+
+```json
+{
+  "version": 2,
+  "timeoutMs": 30000,
+  "ipv6": true,
+  "targets": ["127.0.0.1:18080", "[::1]:18080"],
+  "routes": {"127.0.0.1:18080":"direct","[::1]:18080":"direct"},
+  "maxDispatchMs": 2000,
+  "inbounds": [
+    {"name":"web","protocol":"http","listenPort":18081,"workers":1,"waiting":2,"httpForward":true},
+    {"name":"socks6","protocol":"socks5","listenIp":"::1","listenPort":18082,"workers":1,"waiting":2,
+     "udpAssociate":true,"udpTargets":["[::1]:18080"]},
+    {"name":"both","protocol":"mixed","listenPort":18083,"workers":2,"waiting":4,
+     "httpForward":true,"udpAssociate":true,"udpTargets":["127.0.0.1:18080"]}
+  ]
+}
+```
+
+```sh
+./out/yavo-proxy --config inbounds.json
+# 分别输出 listen.web=127.0.0.1:18081、listen.socks6=[::1]:18082、
+# listen.both=127.0.0.1:18083。也可配置 listenPort:0 获取各自实际端口。
+```
+
+- `inbounds` 是仅 v2 的 1..3 个具名记录。每条必填 `name`（1..32 ASCII 字符，首字母，后续字母/数字/_/-；大小写折叠去重）、`protocol`（`http` / `socks5` / `mixed`）、`listenPort`（0..65535）、`workers`（1..4）、`waiting`（1..8）。每条可选 `listenIp`，默认 127.0.0.1，仅另在根指定 `ipv6:true` 才可用 ::1；不允许通配或非回环监听。确切非零监听 IP+port 不重复；不同地址族可明确使用相同端口。
+- 根部 `protocol`、`listenPort`、`listenIp`、`httpForward`、`udpAssociate`、`udpTargets` 与 `inbounds` 互斥，避免模糊继承。所有入口共享一份根级 `targets/routes/hostAliases/dnsResolver/dnsHosts/dnsHosts6/auth/timeoutMs/maxDispatchMs/tcpSession`，不能在入口内另设授权、凭据或偷偷引入其它目标。根级认证可选但适用于所有入口。入口的 `httpForward` 和 `udpAssociate/udpTargets` 明确决定可用协议子集；任何启用 UDP 的入口仍与根级 TCP 长会话策略互斥、必须有 P18 同族 direct 回环子集。不同入口可分别选择 IPv4 或 IPv6 UDP 子集。
+- **混合入口是显式策略，不是回退。** 在既有握手预算内读取一次首字节；0x05 选择 SOCKS5，其余交给完整 HTTP 解析。首字节交回所选原解析器，不重读、不吞掉后续字节、不在拒绝或认证失败后尝试其它协议。纯 HTTP/SOCKS5 入口不会自动识别其它协议。原 CLI 和未指定 `inbounds` 的 JSON 保留原单监听、原输出及 2 worker/4 waiting。
+- 总量强制 `sum(workers) <= 4`、`sum(waiting) <= 8`。每入口独立 accept 生产者和所分配 worker/队列，最多3个生产者，最多额外4个活动 TCP 转发线程（最大发现12个进程线程：1+3+4+4），不因增加入口乘原整池额度、不偷其它队列份额。原阻塞策略每入口最多再持有一个已 accept 待入队连接；`maxDispatchMs` 仍只拒新满队列和在出队时丢超龄，不能称硬准入时限。不计内核监听队列。
+- 所有配置、每个监听实际端点冲突检查、两种有界 Server 和协调状态都在任何线程前完成。配置/绑定失败不输出 readiness，局部已绑定所有者自动 Drop；若 stdout 本身写失败则不开始服务。不要把部分输出当成运行成功。运行中任一入口出现非超时 accept 错误，现有 `std/netserve` 先按其合同排空该入口自己的有限工作、等待其 worker 后报告错误；随后设置共享停止状态、关闭其它 Server 队列并 join，未开始的排队工作直接释放。已开始连接不会强杀，只按原有限会话预算自然结束；因此最坏等待受活动及有限排队会话预算约束，**不是即时故障广播或硬实时全局停止**。错误退出1并报告发生失败的入口和可用 OS I/O 错误码。不实现 SIGTERM 优雅排空、重载配置、admin 监听或特殊进程控制。
+- Linux 实测三个入口四并行隧道 FD6→14→6、线程8→12→8；两入口分别 IPv4/IPv6 UDP 同端口正反例通过。绑定第二端口失败时首个未接收过连接的端口可立即复绑；运行中真实 8-FD 的首入口 EMFILE 导致整个进程退出且两监听关闭。已接收连接的旧端口可能仍有内核 TIME_WAIT 等 TCP 状态；既有 socket 绑定不启用地址复用，不保证立即原端口重启，不能把这种内核端口暂不可用当作监听 FD 泄漏。新端口重启已实际验收。全部是本机回环测试。
+- 独立实验 TLS 上游入口目前仅支持原单入口配置，遇到 `inbounds` 明确拒绝，绝不以普通明文入口回退。
+
 回环不是身份认证：未设 `auth` 时，同机能连接该端口的进程均可访问授权目标；启用认证后仍应保护明文入站凭据。不要把它指向不应被本机其他用户访问的服务。普通入口没有 TLS 终止或原生 TLS、密码学认证或多用户权限模型、TUN、通用 DNS、通配地址、公共代理、完整普通 HTTP 方法/请求体/持久连接/响应 chunked、信号驱动的优雅停机；也不是 sing-box 的替代品。
 
 ## 独立 TLS 上游候选（Linux x86-64）
@@ -464,6 +502,7 @@ python3 -B tests/pressure_loopback.py ./out/yavo-proxy
 python3 -B tests/admission_loopback.py ./out/yavo-proxy
 python3 -B tests/udp_loopback.py ./out/yavo-proxy
 python3 -B tests/udp_v2_loopback.py ./out/yavo-proxy
+python3 -B tests/inbounds_loopback.py ./out/yavo-proxy
 # HTTPS 测试还需要本机已安装 curl、openssl；不属于产品依赖。
 python3 -B tests/https_loopback.py ./out/yavo-proxy
 python3 -B tests/routes_loopback.py ./out/yavo-proxy
@@ -486,9 +525,9 @@ python3 -B tests/dns6_loopback.py ./out/yavo-proxy
 
 `.github/workflows/ci.yml` 的 pin 保持
 `msly/yavo@bd761b564bec48729dc22a3157fea4eb7ac9fa0b`（NET07/08 已验收合入）。Linux x86-64 从精确提交的公开 C 种子
-及锁定 Zig 构建实际编译器、验证种子固定点，保留格式、check、15 项原生项目测试（原14项保留）
+及锁定 Zig 构建实际编译器、验证种子固定点，保留格式、check、16 项原生项目测试（原15项保留）
 及项目默认构建，并将最终 Release 实际构建一次。默认/Release 两产物分别跑
-上文全部17个回环脚本（原211组+新9组），强制核对测试清单、状态、curl 和实际 Release
+上文全部18个回环脚本（原220组+新7组），强制核对测试清单、状态、curl 和实际 Release
 哈希。成功门后打包这一份实际测试过的 Release，绝不重新编译替代产物。
 `tools/package-smoke.py` 在同一 Linux runner 的新解包目录里使用空 HOME、
 明确 PATH 与子进程环境，实际验证 HTTP/SOCKS5/HTTPS、v2多地址、认证、配置拒绝、
