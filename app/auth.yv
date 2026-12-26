@@ -1,0 +1,79 @@
+// Single opt-in ingress credential. Exact UTF-8 bytes from JSON; no
+// normalization, encryption, constant-time or memory-erasure guarantee.
+// Private fields prevent ordinary consumers from reading the credential.
+use std/base64
+use route
+
+pub struct Credentials {
+    private active: bool
+    private username: String
+    private secret: String
+}
+
+pub fn disabled() -> Credentials {
+    return Credentials{active: false, username: String{}, secret: String{}}
+}
+
+pub fn enabled(c: Credentials) -> bool { return c.active }
+
+fn valid(text: str, user: bool) -> bool {
+    if text.len() < 1 || text.len() > 255 { return false }
+    for i in 0..text.len() {
+        let b = text[i]
+        if b < 32 || b == 127 || (user && b == ':') { return false }
+        // Reject UTF-8 encoded C1 controls as well as ASCII controls.
+        if b == 194 && i + 1 < text.len() && text[i + 1] >= 128 && text[i + 1] <= 159 { return false }
+    }
+    return true
+}
+
+pub fn validUser(text: str) -> bool { return valid(text, true) }
+pub fn validPassword(text: str) -> bool { return valid(text, false) }
+
+pub fn create(username: sink String, secret: sink String) -> ?Credentials {
+    if !validUser(username) || !validPassword(secret) { return none }
+    return Credentials{active: true, username: username, secret: secret}
+}
+
+fn equalBytes(expected: str, presented: []byte) -> bool {
+    if expected.len() != presented.len() { return false }
+    // Ordinary equality only. Do not infer side-channel or wipe guarantees
+    // from source-level comparison or from automatic buffer lifetime.
+    for i in 0..expected.len() { if expected[i] != presented[i] { return false } }
+    return true
+}
+
+// The configured string is valid UTF-8. Exact octet equality means a
+// malformed UTF-8 or differently normalized input cannot authenticate.
+pub fn matches(c: Credentials, username: []byte, password: []byte) -> bool {
+    if !c.active { return false }
+    return equalBytes(c.username, username) && equalBytes(c.secret, password)
+}
+
+// RFC 7617 Basic user-pass. Strict standard padded Base64; both decoder
+// steps must succeed. The decoded prefix from a failed decoder is never
+// used. Only the first colon separates user from password.
+pub fn basicMatches(c: Credentials, value: str) -> bool {
+    if !c.active { return false }
+    let text = value.trim()
+    if text.len() < 7 || !route.sameAscii(text[0..5], "Basic") || text[5] != ' ' { return false }
+    var start = 6
+    while start < text.len() && text[start] == ' ' { start += 1 }
+    let size = text.len() - start
+    if size == 0 || size > 684 || size % 4 != 0 { return false }
+    var token: Vec[byte] = []
+    token.reserve(size)
+    for i in start..text.len() { token.push(text[i]) }
+    var decoder = Decoder{}
+    var bytes: Vec[byte] = []
+    base64.decodeChunk(&decoder, token, &bytes) catch _ { return false }
+    base64.finishDecode(&decoder, &bytes) catch _ { return false }
+    if bytes.len() < 3 || bytes.len() > 511 { return false }
+    for i in 0..bytes.len() {
+        if bytes[i] == ':' {
+            if i < 1 || i > 255 || bytes.len() - i - 1 < 1 || bytes.len() - i - 1 > 255 { return false }
+            return matches(c, bytes[0..i], bytes[i + 1..bytes.len()])
+        }
+    }
+    return false
+}

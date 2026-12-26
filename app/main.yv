@@ -2,6 +2,7 @@ use std/{args, io, net, netserve, os, tcp}
 use session
 use config
 use route
+use auth
 
 fn run() -> int {
     let argv = os.args()
@@ -51,7 +52,7 @@ fn run() -> int {
     if dispatch < 0 { dispatch = 0 }
     let targets: Vec[int] = [backend]
     let routing = route.legacyPlan(targets)
-    return serve(Config{targetPorts: targets, listenPort: listen, timeoutMs: deadline, socks: mode == 1, maxDispatchMs: dispatch, udpAssociate: udp, routing: routing})
+    return serve(Config{targetPorts: targets, listenPort: listen, timeoutMs: deadline, socks: mode == 1, maxDispatchMs: dispatch, udpAssociate: udp, routing: routing, credentials: auth.disabled()})
 }
 
 fn createServer(dispatch: int) -> Server ! tcp.Error {

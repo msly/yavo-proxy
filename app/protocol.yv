@@ -1,4 +1,5 @@
 use route
+use auth
 
 // Bounded, ASCII-only HTTP/1.1 request classifier. The legacy CONNECT
 // path uses the same field grammar and never constructs forwarded fields.
@@ -186,7 +187,12 @@ fn appendFields(out: inout String, head: str, fields: []Field, options: []Span, 
 
 // 200 means authorized to attempt one selected numeric upstream.
 // Forward mode only reconstructs a complete, bodyless origin-form request.
+// Preserve the original pure no-auth classifier for existing callers.
 pub fn checkHead(head: str, allowed: []int, routing: RoutePlan, forwardEnabled: bool) -> Decision {
+    return checkAuthenticatedHead(head, allowed, routing, forwardEnabled, auth.disabled())
+}
+
+pub fn checkAuthenticatedHead(head: str, allowed: []int, routing: RoutePlan, forwardEnabled: bool, credentials: Credentials) -> Decision {
     if head.len() > headLimit() { return reject(431) }
     let first = head.find("\r\n") ?? return reject(400)
     let line = head[0..first]
@@ -207,6 +213,9 @@ pub fn checkHead(head: str, allowed: []int, routing: RoutePlan, forwardEnabled: 
     var sawHost = false
     var hostMatches = false
     var sawLength = false
+    let requireAuth = auth.enabled(credentials)
+    var sawAuth = false
+    var authOK = false
     var fields: Vec[Field] = []
     var options: Vec[Span] = []
     var at = first + 2
@@ -215,6 +224,7 @@ pub fn checkHead(head: str, allowed: []int, routing: RoutePlan, forwardEnabled: 
         let end = block.find("\r\n") ?? return reject(400)
         if end == 0 {
             if at + 2 != head.len() || !sawHost { return reject(400) }
+            if requireAuth && (!sawAuth || !authOK) { return reject(407) }
             var selected = Selection{}
             if forwarding {
                 selected = route.selectAuthority(allowed, routing, uri.key)
@@ -231,6 +241,11 @@ pub fn checkHead(head: str, allowed: []int, routing: RoutePlan, forwardEnabled: 
         let field = fieldAt(head, at, at + end) ?? return reject(400)
         let name = head[field.start..field.colon]
         let value = head[field.colon + 1..field.end]
+        if requireAuth && headerIs(name, "proxy-authorization") {
+            if sawAuth { return reject(407) }
+            sawAuth = true
+            authOK = auth.basicMatches(credentials, value)
+        }
         if headerIs(name, "host") {
             if sawHost { return reject(400) }
             sawHost = true

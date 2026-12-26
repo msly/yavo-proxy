@@ -3,13 +3,44 @@ use relay
 use route
 use udp_assoc
 use outbound
+use auth
 
-// Only method 0, no authentication. The caller limits the listener to IPv4
-// loopback and compares every request against an operator-selected endpoint.
-pub fn selectMethod(methods: []byte) -> byte {
+// Method selection is exclusive: configured authentication MUST NOT
+// negotiate NO AUTH even when the client offers it alongside USER/PASS.
+pub fn chooseMethod(methods: []byte, requireAuth: bool) -> byte {
     if methods.len() == 0 || methods.len() > 255 { return 255 }
-    for i in 0..methods.len() { if methods[i] == 0 { return 0 } }
+    var wanted = byte(0)
+    if requireAuth { wanted = 2 }
+    for i in 0..methods.len() { if methods[i] == wanted { return wanted } }
     return 255
+}
+
+pub fn selectMethod(methods: []byte) -> byte { return chooseMethod(methods, false) }
+
+// RFC1929 subnegotiation, using the original finite handshake budget.
+// readExact prevents consuming any coalesced subsequent SOCKS request.
+fn readCredentials(client: Stream, credentials: Credentials, end: int) -> bool ! tcp.Error {
+    let header = try relay.readExact(client, 2, end)
+    if header[0] != 1 || header[1] == 0 { return false }
+    let user = try relay.readExact(client, int(header[1]), end)
+    let length = try relay.readExact(client, 1, end)
+    if length[0] == 0 { return false }
+    let secret = try relay.readExact(client, int(length[0]), end)
+    return auth.matches(credentials, user, secret)
+}
+
+fn credentialsMatch(client: Stream, credentials: Credentials, end: int) -> bool {
+    let result = readCredentials(client, credentials, end) catch _ { return false }
+    return result
+}
+
+fn authenticate(client: Stream, credentials: Credentials, end: int) -> bool {
+    let ok = credentialsMatch(client, credentials, end)
+    let ms = relay.remaining(end) catch _ { return false }
+    var message: Vec[byte] = [1, 1]
+    if ok { message[1] = 0 }
+    net.write(client, message, ms) catch _ { return false }
+    return ok
 }
 
 // The address field includes its port, and, for ATYP 3, its length octet.
@@ -102,16 +133,17 @@ fn fail(client: Stream, code: byte) {
     let _ = net.write(client, msg, 100)
 }
 
-pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, udpEnabled: bool) {
+pub fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, udpEnabled: bool, credentials: Credentials) {
     let end = budget.handshakeEnd
     let greeting = relay.readExact(client, 2, end) catch _ { return }
     if greeting[0] != 5 { return }
     let methods = relay.readExact(client, int(greeting[1]), end) catch _ { return }
-    let method = selectMethod(methods)
+    let method = chooseMethod(methods, auth.enabled(credentials))
     let chosen: Vec[byte] = [5, method]
     let ms = relay.remaining(end) catch _ { return }
     net.write(client, chosen, ms) catch _ { return }
-    if method != 0 { return }
+    if method == 255 { return }
+    if method == 2 && !authenticate(client, credentials, end) { return }
 
     let head = relay.readExact(client, 4, end) catch _ {
         fail(client, 1)

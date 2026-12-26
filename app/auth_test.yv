@@ -1,0 +1,44 @@
+use auth
+use config
+use protocol
+use socks5
+
+// SYNTHETIC TEST FIXTURE only, not deployment credentials.
+fn main() {
+    let user = "fixture".toString()
+    let secret = "demo:fake".toString()
+    let created = auth.create(user, secret)
+    if let c = created { testCredential(c) } else { assert(false) }
+}
+
+fn testCredential(c: Credentials) {
+    assert(auth.enabled(c))
+    assert(!auth.enabled(auth.disabled()))
+    assert(auth.basicMatches(c, "Basic Zml4dHVyZTpkZW1vOmZha2U="))
+    assert(auth.basicMatches(c, "bAsIc  Zml4dHVyZTpkZW1vOmZha2U=\t"))
+    assert(!auth.basicMatches(c, "Basic Zml4dHVyZTpkZW1vOmZha2U"))
+    assert(!auth.basicMatches(c, "Basic Zml4dHVyZTpkZW1vOmZha2V="))
+    assert(!auth.basicMatches(c, "Basic Zml4dHVyZTpkZW1vOmZha2U=="))
+    assert(!auth.basicMatches(c, "Basic Zml4dHVyZTpkZW1vOmZha2U=AAAA"))
+    assert(!auth.basicMatches(c, "Basic\tZml4dHVyZTpkZW1vOmZha2U="))
+    assert(!auth.basicMatches(c, "Bearer Zml4dHVyZTpkZW1vOmZha2U="))
+    assert(!auth.validUser("fixture:other") && !auth.validPassword(""))
+    assert(auth.validPassword("demo:fake") && auth.validUser("雪"))
+    let methods: Vec[byte] = [0, 2]
+    assert(socks5.chooseMethod(methods, true) == 2 && socks5.chooseMethod(methods, false) == 0)
+    let noAuth: Vec[byte] = [0]
+    assert(socks5.chooseMethod(noAuth, true) == 255)
+    let doc = "{\"version\":1,\"protocol\":\"http\",\"listenPort\":0,\"timeoutMs\":1000,\"targetIp\":\"127.0.0.1\",\"targetPorts\":[1234],\"auth\":{\"username\":\"fixture\",\"password\":\"demo:fake\"},\"httpForward\":true}"
+    let settings = config.parse(doc) catch _ { panic("fixture config") }
+    assert(auth.enabled(settings.credentials))
+    let request = "CONNECT 127.0.0.1:1234 HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n"
+    let missing = protocol.checkAuthenticatedHead(format("${request}\r\n"), settings.targetPorts, settings.routing, true, settings.credentials)
+    assert(missing.code == 407)
+    let good = protocol.checkAuthenticatedHead(format("${request}Proxy-Authorization: Basic Zml4dHVyZTpkZW1vOmZha2U=\r\n\r\n"), settings.targetPorts, settings.routing, true, settings.credentials)
+    assert(good.code == 200)
+    let duplicate = protocol.checkAuthenticatedHead(format("${request}Proxy-Authorization: Basic Zml4dHVyZTpkZW1vOmZha2U=\r\nproxy-authorization: Basic Zml4dHVyZTpkZW1vOmZha2U=\r\n\r\n"), settings.targetPorts, settings.routing, true, settings.credentials)
+    assert(duplicate.code == 407)
+    let plain = protocol.checkAuthenticatedHead("GET http://127.0.0.1:1234/a HTTP/1.1\r\nHost: 127.0.0.1:1234\r\nProxy-Authorization: Basic Zml4dHVyZTpkZW1vOmZha2U=\r\nAuthorization: fixture-origin-only\r\n\r\n", settings.targetPorts, settings.routing, true, settings.credentials)
+    assert(plain.code == 200 && !plain.request.contains("Proxy-Authorization") && plain.request.contains("Authorization: fixture-origin-only"))
+    println("strict synthetic ingress authentication and credential filtering passed")
+}

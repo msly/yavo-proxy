@@ -5,6 +5,7 @@ use socks5
 use config
 use route
 use outbound
+use auth
 
 fn textReply(client: Stream, text: str, ms: int) -> () ! tcp.Error {
     var bytes: Vec[byte] = []
@@ -17,6 +18,7 @@ fn reject(client: Stream, code: int, forwardEnabled: bool) {
     var reason = "400 Bad Request"
     if code == 403 { reason = "403 Forbidden" }
     if code == 405 { reason = "405 Method Not Allowed" }
+    if code == 407 { reason = "407 Proxy Authentication Required" }
     if code == 408 { reason = "408 Request Timeout" }
     if code == 431 { reason = "431 Request Header Fields Too Large" }
     if code == 502 { reason = "502 Bad Gateway" }
@@ -25,6 +27,7 @@ fn reject(client: Stream, code: int, forwardEnabled: bool) {
     if code == 405 {
         if forwardEnabled { response.push("Allow: CONNECT, GET, HEAD\r\n") } else { response.push("Allow: CONNECT\r\n") }
     }
+    if code == 407 { response.push("Proxy-Authenticate: Basic realm=\"yavo-proxy\", charset=\"UTF-8\"\r\n") }
     response.push("Connection: close\r\nContent-Length: 0\r\n\r\n")
     // A best-effort bounded diagnostic only; never send another HTTP
     // status after any success head or partial origin response was written.
@@ -100,13 +103,13 @@ fn forwardHttp(client: Stream, peer: Stream, decision: protocol.Decision, end: i
 }
 
 fn dispatchHttp(client: Stream, allowed: []int, routing: RoutePlan, head: sink Vec[byte],
-    early: []byte, budget: Budget, forwardEnabled: bool) {
+    early: []byte, budget: Budget, forwardEnabled: bool, credentials: Credentials) {
     let end = budget.handshakeEnd
     let request = String.fromUtf8(head) catch _ {
         reject(client, 400, forwardEnabled)
         return
     }
-    let decision = protocol.checkHead(request, allowed, routing, forwardEnabled)
+    let decision = protocol.checkAuthenticatedHead(request, allowed, routing, forwardEnabled, credentials)
     if decision.code != 200 {
         reject(client, decision.code, forwardEnabled)
         return
@@ -140,7 +143,7 @@ fn dispatchHttp(client: Stream, allowed: []int, routing: RoutePlan, head: sink V
     let _ = relay.exchangeSession(client, tunnel.peer, budget)
 }
 
-fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, forwardEnabled: bool) {
+fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, forwardEnabled: bool, credentials: Credentials) {
     let end = budget.handshakeEnd
     var head: Vec[byte] = []
     var part: Vec[byte] = []
@@ -163,7 +166,7 @@ fn serveOne(client: Stream, allowed: []int, routing: RoutePlan, budget: Budget, 
             let k = head.len()
             if k >= 4 && head[k - 4] == 13 && head[k - 3] == 10 &&
                 head[k - 2] == 13 && head[k - 1] == 10 {
-                dispatchHttp(client, allowed, routing, take(&head), part[i + 1..n], budget, forwardEnabled)
+                dispatchHttp(client, allowed, routing, take(&head), part[i + 1..n], budget, forwardEnabled, credentials)
                 return
             }
             if k >= protocol.headLimit() {
@@ -183,9 +186,9 @@ pub struct Handler: StreamHandler {
         if self.settings.tcpMaxSessionMs > 0 { hard = start + self.settings.tcpMaxSessionMs }
         let budget = Budget{handshakeEnd: end, hardEnd: hard, idleMs: self.settings.tcpIdleMs}
         if self.settings.socks {
-            socks5.serveOne(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.udpAssociate)
+            socks5.serveOne(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.udpAssociate, self.settings.credentials)
         } else {
-            serveOne(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.httpForward)
+            serveOne(stream, self.settings.targetPorts, self.settings.routing, budget, self.settings.httpForward, self.settings.credentials)
         }
         return .Continue
     }

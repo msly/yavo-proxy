@@ -1,5 +1,6 @@
 use std/{input, json}
 use route
+use auth
 
 pub struct Config {
     targetPorts: Vec[int]
@@ -12,6 +13,7 @@ pub struct Config {
     tcpIdleMs: int = 0
     tcpMaxSessionMs: int = 0
     routing: RoutePlan
+    credentials: Credentials
 }
 
 pub struct ConfigError {
@@ -283,13 +285,32 @@ fn tcpSession(text: str, span: JsonSpan, handshakeMs: int) -> TcpSessionPolicy !
     return TcpSessionPolicy{idleMs: idleMs, maxSessionMs: maxSessionMs}
 }
 
+fn credentials(text: str, span: JsonSpan) -> Credentials ! ConfigError {
+    if span.start < 0 { return auth.disabled() }
+    let keys = ["username".toString(), "password".toString()]
+    let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
+        return err(issue(e.code, span.start + e.offset))
+    }
+    for i in 0..2 {
+        if parts[i].start < 0 { return err(issue("missing-auth-key", span.start)) }
+    }
+    let userPos = absoluteSpan(span, parts[0])
+    let passPos = absoluteSpan(span, parts[1])
+    let user = try stringAt(text, userPos)
+    if !auth.validUser(user) { return err(issue("auth-username", userPos.start)) }
+    let secret = try stringAt(text, passPos)
+    if !auth.validPassword(secret) { return err(issue("auth-password", passPos.start)) }
+    let result = auth.create(user, secret) ?? return err(issue("auth-invalid", span.start))
+    return result
+}
+
 // The original six fields are required; optional policies never trigger
 // implicit configuration discovery, system host lookup, schema fallback,
 // or merging with the legacy CLI.
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString()]
     let slots = json.selectObjectStrict(text, keys, 2) catch e { return err(issue(e.code, e.offset)) }
     for i in 0..4 {
         if slots[i].start < 0 { return err(issue("missing-key", 0)) }
@@ -363,8 +384,9 @@ pub fn parse(text: str) -> Config ! ConfigError {
         routing.dnsTimeoutMs = spec.timeoutMs
     }
     routing.hostAliases = aliases
+    let ingress = try credentials(text, slots[16])
     return Config{targetPorts: ports, listenPort: listen, timeoutMs: ms, socks: protocol == "socks5", maxDispatchMs: dispatch, udpAssociate: udp, httpForward: httpForward,
-        tcpIdleMs: policy.idleMs, tcpMaxSessionMs: policy.maxSessionMs, routing: routing}
+        tcpIdleMs: policy.idleMs, tcpMaxSessionMs: policy.maxSessionMs, routing: routing, credentials: ingress}
 }
 
 // Exactly one explicitly selected regular input. Read at most 8192+1 bytes
