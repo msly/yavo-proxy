@@ -17,7 +17,7 @@ COUNTS = {
 # cannot tell whether a previous case was replaced or renamed.
 CASE_INVENTORY_SHA256 = "29887e473bcfb53f1194350a4f9ba1f8f8bf918c6b4ea134f8d06768b78f614b"
 EXTRACTED_SUITES = ("dns6_loopback", "udp_v2_loopback", "inbounds_loopback")
-EXTRACTED_CASE_SHA256 = "e4d52ae88be5ee929d659b7daa0b00714bc7119c713f10f9765bb903ddc95b99"
+EXTRACTED_CASE_SHA256 = "e4e52ae88be5ee929d659b7daa0b00714bc7119c713f10f9765bb903ddc95b99"
 
 def inventory_sha256(cases):
     return hashlib.sha256(json.dumps(cases, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
