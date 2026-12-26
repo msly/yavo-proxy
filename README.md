@@ -4,7 +4,11 @@
 
 本候选需要 Yavo 网络基础库提交 `bd761b564bec48729dc22a3157fea4eb7ac9fa0b`（NET07/08）或提供相同 API 的编译器；其主仓暂存分支已公开，尚待独立主仓验收。已发布的 `v0.7.0-rc.3` 不含这些接口。Linux x86-64 的项目模式已实跑；其他系统未实跑。Python 和 curl 都不是运行代理的依赖。
 
-## 三分钟试用
+## Linux x86-64 候选包（无需编译器）
+
+仓库所有者获得的已测试二进制 tar.gz 可直接解包运行；源码树 QUICKSTART.md 也是随包 README.md。包外及包内 SHA256SUMS、BUILD-INFO.json 分别记录归档/二进制、源树、编译器和 Zig 身份。示例默认仅授权明确自有回环目标。本阶段没有创建 Release，也没有为 proxy 选定独立许可证；随包保留 Yavo 原许可及归属说明。
+
+## 三分钟源码试用
 
 在项目根目录、已配置 Yavo 与锁定 Zig 的 Linux 环境：
 
@@ -366,7 +370,15 @@ python3 -B tests/auth_loopback.py ./out/yavo-proxy
 
 ## 持续集成（CI）
 
-`.github/workflows/ci.yml` 在 Linux x86-64 的 main 推送和 PR 上从
-`msly/yavo@332f6e0803b8c661f7970fb2fd0311b48e9740b0`
-的公开 C 种子及锁定 Zig 构建实际编译器，校验种子固定点，然后执行格式检查、
-原生测试、项目构建和上面的四套本机回环验收。当前公共 CI pin 仍是原主仓已合入版本；本候选需要先等 NET07/08 主仓验收和合入，才可在独立后续提交更新 pin 并接入新增回环脚本。CI 不依赖本地编译器二进制或额外密钥，也不部署或连接外部代理目标。保留实际构建与测试回执；仍不宣称 Windows/macOS 原生验证。
+本候选的 `.github/workflows/ci.yml` 将 pin 更新至
+`msly/yavo@bd761b564bec48729dc22a3157fea4eb7ac9fa0b`（NET07/08），
+需在主仓验收和合入后再提交公共代理 CI。Linux x86-64 从精确提交的公开 C 种子
+及锁定 Zig 构建实际编译器、验证种子固定点，保留格式、check、12 项原生项目测试
+及项目默认构建，并将最终 Release 实际构建一次。默认/Release 两产物分别跑
+上文全部14个回环脚本（190组），强制核对测试清单、状态、curl 和实际 Release
+哈希。成功门后打包这一份实际测试过的 Release，绝不重新编译替代产物。
+`tools/package-smoke.py` 在同一 Linux runner 的新解包目录里使用空 HOME、
+明确 PATH 与子进程环境，实际验证 HTTP/SOCKS5/HTTPS、v2多地址、认证、配置拒绝、
+归档路径与完整性；不声称是另一台机器、容器或跨平台验证。只有全部通过才上传
+候选 tar.gz 及其 SHA256SUMS，独立于 always 保留的编译和测试回执。不建 tag、
+Release 或部署，不接触外部代理目标。当前新 CI 尚待真实 GitHub 执行。

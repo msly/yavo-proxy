@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "protocol": "http",
+  "listenPort": 18081,
+  "timeoutMs": 30000,
+  "targets": ["127.0.0.1:18080", "127.0.0.2:18080"],
+  "routes": {
+    "127.0.0.1:18080": "direct",
+    "127.0.0.2:18080": "direct"
+  },
+  "httpForward": true
+}

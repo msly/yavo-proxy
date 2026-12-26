@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Verify/check/extract a candidate tarball and exercise its actual binary, no build."""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import http.server
+import io
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shutil
+import socket
+import ssl
+import subprocess
+import tarfile
+import tempfile
+import threading
+
+FILES = {"yavo-proxy", "README.md", "REFERENCE.md", "LICENSE-YAVO.txt",
+         "LICENSE-NOTICE.txt", "config-v1.json", "config-v2.json", "toolchain.lock",
+         "BUILD-INFO.json", "SHA256SUMS"}
+OPTIONAL = {"NOTICE-YAVO.txt"}
+BODY1 = b"package origin one\0\xff\n"
+BODY2 = b"package origin two\0\xfe\n"
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+def read_archive(data, expected_hash):
+    require(len(data) <= 32 * 1024 * 1024 and sha(data) == expected_hash, "archive SHA256 mismatch")
+    found, size = {}, 0
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as t:
+        for m in t:
+            require(m.isfile() and m.name.startswith("yavo-proxy/"), "archive contains a non-regular or out-of-root entry")
+            name = m.name.removeprefix("yavo-proxy/")
+            require(name in FILES | OPTIONAL and name not in found, "unexpected, duplicate or unsafe tar path")
+            require(m.mode == (0o755 if name == "yavo-proxy" else 0o644), "unexpected archive mode")
+            size += m.size
+            require(size <= 40 * 1024 * 1024, "archive exceeds unpacking budget")
+            found[name] = t.extractfile(m).read()
+    require(FILES <= found.keys() <= FILES | OPTIONAL, "incomplete archive")
+    expected = "".join(f"{sha(found[n])}  {n}\n" for n in sorted(found.keys() - {"SHA256SUMS"}))
+    require(found["SHA256SUMS"].decode() == expected, "package member SHA256 mismatch")
+    info = json.loads(found["BUILD-INFO.json"])
+    require(info["binary_sha256"] == sha(found["yavo-proxy"])
+            and info["binary_bytes"] == len(found["yavo-proxy"]) and info["binary_mode"] == "0755",
+            "binary provenance mismatch")
+    require(info["profile"] == "release" and info["platform"] == "linux-x86_64-glibc", "wrong package")
+    return found, info
+
+def negative_checks(data, expected, found):
+    def failed(blob, digest, text):
+        try:
+            read_archive(blob, digest)
+        except ValueError as e:
+            require(text in str(e), f"wrong negative gate: {e}")
+        else:
+            raise AssertionError("invalid package accepted")
+    changed = data[:-1] + bytes([data[-1] ^ 1])
+    failed(changed, expected, "archive SHA256 mismatch")
+    def repack(name, altered=False):
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w:gz") as t:
+            for n, value in found.items():
+                if n == "yavo-proxy" and altered:
+                    value = value[:-1] + bytes([value[-1] ^ 1])
+                m = tarfile.TarInfo("yavo-proxy/" + n)
+                m.size, m.mode = len(value), 0o755 if n == "yavo-proxy" else 0o644
+                t.addfile(m, io.BytesIO(value))
+            if name:
+                m = tarfile.TarInfo(name)
+                m.size, m.mode = 1, 0o644
+                t.addfile(m, io.BytesIO(b"x"))
+        return stream.getvalue()
+    for blob, reason in ((repack(None, True), "member SHA256 mismatch"),
+                         (repack("yavo-proxy/../escape"), "unsafe tar path"),
+                         (repack("yavo-proxy/README.md"), "duplicate")):
+        failed(blob, sha(blob), reason)
+    return 4
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def do_GET(self):
+        self.server.hits.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.server.body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(self.server.body)
+        self.close_connection = True
+    def log_message(self, *_):
+        pass
+
+@contextmanager
+def origin(ip, port, body, context=None):
+    server = http.server.ThreadingHTTPServer((ip, port), Handler)
+    server.body, server.hits = body, []
+    if context:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(3)
+        require(not thread.is_alive(), "origin did not shut down")
+
+@contextmanager
+def proxy(exe, path, config, env):
+    config = {**config, "listenPort": 0}
+    path.write_text(json.dumps(config))
+    path.chmod(0o600)
+    with subprocess.Popen([str(exe), "--config", str(path)], env=env, cwd=exe.parent,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(p.stdout, selectors.EVENT_READ)
+                require(sel.select(8), "proxy did not announce port")
+            line = p.stdout.readline().decode()
+            require(re.fullmatch(r"listen=127\.0\.0\.1:[1-9][0-9]*\n", line), "unexpected proxy announcement")
+            yield int(line.split(":")[1])
+            require(p.poll() is None, "proxy unexpectedly exited")
+        finally:
+            p.terminate()
+            try:
+                out, err = p.communicate(timeout=8)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.communicate()
+                raise
+            require(b"fixture-package-" not in out + err, "synthetic credential leaked")
+
+def curl(env, proxy_port, url, body=None, *, mode="http", tunnel=False, ca=None, auth=None, expect=None):
+    args = ["curl", "-qfsS", "--noproxy", "", "--connect-timeout", "3", "--max-time", "8"]
+    args += (["--proxy", f"http://127.0.0.1:{proxy_port}"] if mode == "http"
+             else ["--socks5", f"127.0.0.1:{proxy_port}"])
+    if tunnel and mode == "http":
+        args += ["--proxytunnel"]
+    if auth:
+        args += ["--proxy-user", ":".join(auth)]
+    if ca:
+        args += ["--cacert", str(ca)]
+    p = subprocess.run(args + [url], env=env, capture_output=True, timeout=10)
+    if body is not None:
+        require(p.returncode == 0 and p.stdout == body, f"{mode} curl exit {p.returncode} or wrong body")
+    elif expect is None:
+        require(p.returncode != 0, "unexpected curl success")
+    else:
+        require(p.returncode == expect, f"unexpected curl exit {p.returncode}")
+    return {"exit": p.returncode, "bytes": len(p.stdout), "sha256": sha(p.stdout)}
+
+def certs(temp, env):
+    def run(*args):
+        p = subprocess.run(["openssl", *args], cwd=temp, env=env, capture_output=True, timeout=20)
+        require(p.returncode == 0, f"openssl {args[0]} failed")
+    run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-subj", "/CN=yavo package synthetic test CA", "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-keyout", "ca.key", "-out", "ca.pem")
+    run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-subj", "/CN=yavo package wrong test CA", "-addext", "basicConstraints=critical,CA:TRUE",
+        "-keyout", "wrong.key", "-out", "wrong.pem")
+    run("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=127.0.0.1",
+        "-keyout", "origin.key", "-out", "origin.csr")
+    (temp / "ext").write_text("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n")
+    run("x509", "-req", "-in", "origin.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+        "-CAcreateserial", "-days", "1", "-extfile", "ext", "-out", "origin.pem")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(temp / "origin.pem", temp / "origin.key")
+    return ctx
+
+def smoke(found, info, temp):
+    extract = temp / "extracted"
+    extract.mkdir(mode=0o700)
+    for name, data in found.items():
+        with (extract / name).open("xb") as f:
+            f.write(data)
+        (extract / name).chmod(0o755 if name == "yavo-proxy" else 0o644)
+    require(set(p.name for p in extract.iterdir()) == set(found), "extra extraction files")
+    exe = extract / "yavo-proxy"
+    require(sha(exe.read_bytes()) == info["binary_sha256"] and exe.stat().st_mode & 0o777 == 0o755,
+            "extracted binary identity/mode")
+    # Isolated process environment; not a chroot/container. Nothing from the
+    # caller's HOME, proxy variables, credentials, compiler or Zig PATH.
+    cleanbin, home = temp / "test-bin", temp / "empty-home"
+    cleanbin.mkdir()
+    home.mkdir(mode=0o700)
+    for tool in ("curl", "openssl"):
+        source = shutil.which(tool)
+        require(source is not None, tool + " required for smoke testing, not proxy runtime")
+        (cleanbin / tool).symlink_to(Path(source).resolve())
+    env = {"PATH": str(cleanbin), "HOME": str(home), "CURL_HOME": str(home),
+           "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TMPDIR": str(temp), "TZ": "UTC"}
+    require(all(shutil.which(tool, path=env["PATH"]) is None for tool in ("yavo", "zig", "cc", "gcc")),
+            "compiler found in child PATH")
+    prev = Path.cwd()
+    os.chdir(extract)
+    try:
+        v1 = json.loads((extract / "config-v1.json").read_text())
+        v2 = json.loads((extract / "config-v2.json").read_text())
+        require(v1["version"] == 1 and v2["version"] == 2 and "auth" not in v1 and "auth" not in v2,
+                "examples not safe defaults")
+        cfg = temp / "fixture.json"
+        result = {}
+        # OWNED local peers only. The second address shares the same port.
+        with origin("127.0.0.1", 0, BODY1) as a:
+            port = a.server_port
+            with origin("127.0.0.2", port, BODY2) as b:
+                v1["targetPorts"] = [port]
+                v2["targets"] = [f"127.0.0.1:{port}", f"127.0.0.2:{port}"]
+                v2["routes"] = {target: "direct" for target in v2["targets"]}
+                url1, url2 = f"http://127.0.0.1:{port}/package", f"http://127.0.0.2:{port}/package"
+                with proxy(exe, cfg, v1, env) as pp:
+                    result["v1_http_connect"] = curl(env, pp, url1, BODY1, tunnel=True)
+                    result["v1_http_get"] = curl(env, pp, url1, BODY1)
+                    before = len(b.hits)
+                    result["v1_denies_second_address"] = curl(env, pp, url2, tunnel=True)
+                    require(len(b.hits) == before, "unapproved endpoint reached")
+                # SOCKS configuration must omit HTTP-only opt-in.
+                socks = {k: v for k, v in v1.items() if k != "httpForward"}
+                socks["protocol"] = "socks5"
+                with proxy(exe, cfg, socks, env) as pp:
+                    result["v1_socks5"] = curl(env, pp, url1, BODY1, mode="socks5")
+                with proxy(exe, cfg, v2, env) as pp:
+                    result["v2_same_port_first"] = curl(env, pp, url1, BODY1)
+                    result["v2_same_port_second"] = curl(env, pp, url2, BODY2)
+                # Synthetic fixture only; never use real credentials in command-line tests.
+                auth = ("fixture-package-user", "fixture-package-password")
+                v2["auth"] = {"username": auth[0], "password": auth[1]}
+                with proxy(exe, cfg, v2, env) as pp:
+                    before = len(a.hits)
+                    result["auth_missing_http"] = curl(env, pp, url1)
+                    result["auth_wrong_http"] = curl(env, pp, url1, auth=(auth[0], "fixture-package-wrong"))
+                    require(len(a.hits) == before, "auth denial reached origin")
+                    result["auth_http_ok"] = curl(env, pp, url1, BODY1, auth=auth)
+                socks = {k: v for k, v in v2.items() if k != "httpForward"}
+                socks["protocol"] = "socks5"
+                with proxy(exe, cfg, socks, env) as pp:
+                    before = len(b.hits)
+                    result["auth_missing_socks"] = curl(env, pp, url2, mode="socks5")
+                    result["auth_wrong_socks"] = curl(env, pp, url2, mode="socks5", auth=(auth[0], "fixture-package-wrong"))
+                    require(len(b.hits) == before, "auth denial reached origin")
+                    result["auth_socks_ok"] = curl(env, pp, url2, BODY2, mode="socks5", auth=auth)
+                result["origin_hits"] = {"first": len(a.hits), "second": len(b.hits)}
+                require(a.hits == ["/package"] * 5 and b.hits == ["/package"] * 2, "origin path counts changed")
+        ctx = certs(temp, env)
+        with origin("127.0.0.1", 0, BODY1, ctx) as tls:
+            v1["targetPorts"] = [tls.server_port]
+            url = f"https://127.0.0.1:{tls.server_port}/package-tls"
+            for mode in ("http", "socks5"):
+                doc = dict(v1)
+                doc["protocol"] = mode
+                if mode == "socks5":
+                    doc.pop("httpForward")
+                with proxy(exe, cfg, doc, env) as pp:
+                    result["https_" + mode] = curl(env, pp, url, BODY1, mode=mode, tunnel=True, ca=temp / "ca.pem")
+                    before = len(tls.hits)
+                    result["wrong_ca_" + mode] = curl(env, pp, url, mode=mode, tunnel=True,
+                                                     ca=temp / "wrong.pem", expect=60)
+                    require(len(tls.hits) == before, "wrong CA reached HTTP application")
+            require(tls.hits == ["/package-tls"] * 2, "TLS origin path mismatch")
+        cfg.write_text('{"version":2,"version":2}')
+        p = subprocess.run([str(exe), "--config", str(cfg)], env=env, capture_output=True, timeout=8)
+        require(p.returncode == 2 and b"listen=" not in p.stdout, "invalid config did not fail closed")
+        result["invalid_config"] = {"exit": p.returncode}
+        require(sha(exe.read_bytes()) == info["binary_sha256"], "extracted binary changed during test")
+        return {"status": "passed", "binary_sha256": info["binary_sha256"], "mode": "0755",
+                "isolation": "fresh extraction; empty HOME; allowlisted child env/PATH; same Linux host, NOT container/chroot",
+                "child_path_tools": sorted(p.name for p in cleanbin.iterdir()),
+                "no_compiler_on_child_path": True, "source_files_in_archive": False,
+                "runtime_glibc": os.confstr("CS_GNU_LIBC_VERSION"), "checks": result}
+    finally:
+        os.chdir(prev)
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("archive", type=Path)
+    p.add_argument("checksum", type=Path)
+    p.add_argument("--work-parent", required=True, type=Path)
+    a = p.parse_args()
+    a.archive, a.checksum, a.work_parent = a.archive.resolve(), a.checksum.resolve(), a.work_parent.resolve()
+    expected_line = a.checksum.read_text().strip()
+    m = re.fullmatch(r"([0-9a-f]{64})  " + re.escape(a.archive.name), expected_line)
+    require(m is not None, "archive checksum file does not name the candidate")
+    data = a.archive.read_bytes()
+    found, info = read_archive(data, m.group(1))
+    negative = negative_checks(data, m.group(1), found)
+    with tempfile.TemporaryDirectory(prefix="package-clean-", dir=a.work_parent) as work:
+        receipt = smoke(found, info, Path(work))
+    print(json.dumps({**receipt, "archive_integrity_negative_checks": negative,
+                      "archive_sha256": m.group(1)}, sort_keys=True, indent=2))

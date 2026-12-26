@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  YAVO_PIN: '332f6e0803b8c661f7970fb2fd0311b48e9740b0'
+  YAVO_PIN: 'bd761b564bec48729dc22a3157fea4eb7ac9fa0b'
   YAVO_CACHE_DIR: ''
   PYTHONUTF8: '1'
   PYTHONDONTWRITEBYTECODE: '1'
@@ -51,51 +51,71 @@ jobs:
           python3 -B tools/seed/seed.py build --require-current --output "$RUNNER_TEMP/proxy-compiler" 2>&1 | tee "$RUNNER_TEMP/proxy-evidence/seed-build.txt"
           "$RUNNER_TEMP/proxy-compiler/yavo" --version | tee "$RUNNER_TEMP/proxy-evidence/compiler-version.txt"
           sha256sum "$RUNNER_TEMP/proxy-compiler/yavo" | cut -d' ' -f1 | tee "$RUNNER_TEMP/proxy-evidence/compiler-sha256.txt"
+          ZIG_VERSION=$(sed -n 's/^zig_version = //p' compiler/toolchain.lock)
+          ZIG="$YAVO_HOME/toolchains/zig-x86_64-linux-$ZIG_VERSION/zig"
+          test "$("$ZIG" version)" = "$ZIG_VERSION"
+          printf 'PROXY_ZIG=%s\n' "$ZIG" >> "$GITHUB_ENV"
+          sha256sum "$ZIG" | cut -d' ' -f1 | tee "$RUNNER_TEMP/proxy-evidence/zig-sha256.txt"
       - name: Format, check, native tests and project build
         run: |
           set -euo pipefail
           YAVO="$RUNNER_TEMP/proxy-compiler/yavo"
           EVIDENCE="$RUNNER_TEMP/proxy-evidence"
+          command -v curl openssl readelf
           mkdir -p out
           "$YAVO" fmt --check app/*.yv 2>&1 | tee "$EVIDENCE/fmt.txt"
           "$YAVO" check --project yavo.json --entry proxy --json | tee "$EVIDENCE/check.json"
           "$YAVO" test --project yavo.json --json | tee "$EVIDENCE/native.jsonl"
           "$YAVO" build --project yavo.json --entry proxy -o out/yavo-proxy 2>&1 | tee "$EVIDENCE/build.txt"
-      - name: Real loopback protocol, routing and pressure regressions
+          "$YAVO" build app/main.yv --release -o out/yavo-proxy-release 2>&1 | tee "$EVIDENCE/build-release.txt"
+          sha256sum out/yavo-proxy-release | cut -d' ' -f1 | tee "$EVIDENCE/tested-release-sha256.txt"
+      - name: All 14 real loopback protocol, routing and pressure regressions
         run: |
           set -euo pipefail
           EVIDENCE="$RUNNER_TEMP/proxy-evidence"
-          python3 -B tests/loopback.py out/yavo-proxy | tee "$EVIDENCE/http.json"
-          python3 -B tests/socks5_loopback.py out/yavo-proxy | tee "$EVIDENCE/socks5.json"
-          python3 -B tests/config_loopback.py out/yavo-proxy | tee "$EVIDENCE/config.json"
-          python3 -B tests/pressure_loopback.py out/yavo-proxy | tee "$EVIDENCE/pressure.json"
-      - name: Verify required test inventory and receipt status
+          suites=(loopback socks5_loopback config_loopback pressure_loopback admission_loopback
+                  udp_loopback https_loopback routes_loopback sessions_loopback host_aliases_loopback
+                  http_forward_loopback dns_loopback endpoints_loopback auth_loopback)
+          for profile in debug release; do
+            binary=out/yavo-proxy
+            if [[ "$profile" == release ]]; then binary=out/yavo-proxy-release; fi
+            for suite in "${suites[@]}"; do
+              python3 -B "tests/$suite.py" "$binary" | tee "$EVIDENCE/$profile-$suite.json"
+            done
+          done
+      - name: Verify required test inventory and binary identity
         run: |
           set -euo pipefail
-          python3 -B - "$RUNNER_TEMP/proxy-evidence" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-
-          evidence = Path(sys.argv[1])
-          assert json.loads((evidence / "check.json").read_text())["error_count"] == 0
-          native = [json.loads(line) for line in (evidence / "native.jsonl").read_text().splitlines()]
-          expected = {
-              "app:protocol_test.yv", "app:socks5_test.yv",
-              "app:config_test.yv", "app:relay_test.yv",
-          }
-          passed = {row["path"] for row in native if row["event"] == "case" and row["status"] == "pass"}
-          assert expected <= passed, (expected, passed)
-          assert native[-1]["event"] == "summary" and native[-1]["failed"] == 0
-          assert native[-1]["passed"] == native[-1]["total"] >= 4
-          counts = {"http": 21, "socks5": 30, "config": 45, "pressure": 9}
-          for name, minimum in counts.items():
-              report = json.loads((evidence / (name + ".json")).read_text())
-              assert report["status"] == "passed" and report["checks"] >= minimum, (name, report)
-              if name in ("http", "socks5"):
-                  assert report["curl_available"], name
-          print("Pinned compiler, native tests and all four loopback suites verified.")
-          PY
+          EVIDENCE="$RUNNER_TEMP/proxy-evidence"
+          python3 -B tools/verify-receipts.py "$EVIDENCE" debug release | tee "$EVIDENCE/test-gate.json"
+          test "$(sha256sum out/yavo-proxy-release | cut -d' ' -f1)" = "$(cat "$EVIDENCE/tested-release-sha256.txt")"
+      - name: Package the SAME passing Release executable (no rebuild)
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B tools/package-linux.py --binary out/yavo-proxy-release \
+            --compiler "$RUNNER_TEMP/proxy-compiler/yavo" --compiler-source .ci-yavo \
+            --zig "$PROXY_ZIG" --evidence "$RUNNER_TEMP/proxy-evidence" \
+            --tested-app-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/proxy-package" \
+            | tee "$RUNNER_TEMP/proxy-evidence/package.json"
+      - name: Verify archive and smoke-test clean extraction (isolated child PATH/HOME)
+        run: |
+          set -euo pipefail
+          PACKAGE="$RUNNER_TEMP/proxy-package"
+          mkdir -m 700 "$RUNNER_TEMP/proxy-package-smoke"
+          archives=("$PACKAGE"/yavo-proxy-*-linux-x86_64.tar.gz)
+          test "${#archives[@]}" = 1
+          python3 -B tools/package-smoke.py "${archives[0]}" "$PACKAGE/SHA256SUMS" \
+            --work-parent "$RUNNER_TEMP/proxy-package-smoke" \
+            | tee "$RUNNER_TEMP/proxy-evidence/package-smoke.json"
+      - name: Upload tested candidate binary archive (not a release)
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: proxy-candidate-linux-x86_64-${{ github.sha }}
+          path: ${{ runner.temp }}/proxy-package/
+          if-no-files-found: error
+          retention-days: 14
       - name: Preserve build and test receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

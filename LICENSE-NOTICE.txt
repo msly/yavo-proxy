@@ -1,0 +1,17 @@
+This is an owner-use tested candidate, not a formal release.
+
+LICENSE-YAVO.txt is the original Apache License, Version 2.0, from
+msly/yavo at the compiler commit identified in BUILD-INFO.json. The
+executable includes code generated using Yavo's embedded runtime and
+standard library. Any original Yavo NOTICE is included separately
+when present in that exact source revision.
+
+The independent msly/yavo-proxy repository does not currently specify
+a license. This package does not choose or grant an additional
+license for that project's code or binary. Public redistribution of
+the proxy requires the owner's applicable permission. The Yavo
+license does not itself grant rights to unrelated proxy code.
+
+System glibc and its dynamic loader are prerequisites, not bundled
+files. Python, curl, OpenSSL, the Yavo compiler and Zig are not
+included.

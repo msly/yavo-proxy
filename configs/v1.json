@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "protocol": "http",
+  "listenPort": 18081,
+  "timeoutMs": 30000,
+  "targetIp": "127.0.0.1",
+  "targetPorts": [18080],
+  "httpForward": true
+}
