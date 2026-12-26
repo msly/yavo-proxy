@@ -20,7 +20,10 @@ ELF machine 或 glibc 符号版本等同于任意 x86-64 CPU 兼容。
 `-std=c17 -fno-strict-aliasing -O2 -s`，仅由锁定 Zig 显式选择
 `-target x86_64-linux-gnu`（当前实际预期 x86-64 baseline）。
 记录成功的实际 compiler CPU/features/target、源码/头/工具链 SHA、
-生成 C、ELF 指令审计和 glibc 符号版本；只有旧门完整通过且同一包
+生成 C、ELF 指令审计和 glibc 符号版本。该 GNU 2.31 目标的实际动态
+依赖严格为 libc、ld-linux 和 libpthread（三项系统库，较新 glibc 已将
+pthread 实现并入 libc）；构建、打包、解包均核对，不允许其他依赖。
+只有旧门完整通过且同一包
 独立解包再次通过才上传。项目本地 native build、native Debug 和
 原有编译器 CLI 不改变；此脚本专用于普通可分发 GNU Release，不是假称
 编译器添加了一个新目标。目标机真实程序运行仍需独立实测；该修正不

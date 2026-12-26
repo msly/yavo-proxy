@@ -16,6 +16,8 @@ import shlex
 import shutil
 import subprocess
 
+from portable_elf import parse_needed
+
 ROOT = Path(__file__).resolve().parents[1]
 PIN = "bd761b564bec48729dc22a3157fea4eb7ac9fa0b"
 ZIG_SHA = "58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b"
@@ -123,10 +125,11 @@ def inspect_binary(binary, evidence):
             "[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]" in elf,
             "unexpected ELF target or interpreter")
     require(" .symtab " not in elf, "expected stripped release")
+    needed = parse_needed(elf)
     versions = sorted(set(re.findall(r"\bGLIBC_(\d+\.\d+(?:\.\d+)?)\b", elf)),
                       key=lambda v: tuple(map(int, v.split("."))))
     require(versions and tuple(map(int, versions[-1].split("."))) <= (2,31), "symbol exceeds GNU target baseline")
-    return report, versions
+    return report, versions, needed
 
 
 def main(a):
@@ -165,7 +168,7 @@ def main(a):
     cpu_rows = actual_cpu(p.stderr.decode(errors="strict"), c_source)
     require(sha(c_source) == c_sha and sha(header) == RUNTIME_SHA, "generated input changed during linking")
     require(executable.is_file() and not executable.is_symlink(), "missing release program")
-    isa, glibc = inspect_binary(executable, a.evidence)
+    isa, glibc, needed = inspect_binary(executable, a.evidence)
     result = executable.read_bytes()
     require(0 < len(result) <= 32*1024*1024, "release product size is not bounded")
     created = False
@@ -187,6 +190,7 @@ def main(a):
                "link_command":["zig","cc","-v",*FLAGS,"-I","$WORK","$WORK/program.c","-o","$WORK/program"],
                "target":TARGET,"cpu_policy":"x86-64 baseline (actual successful compiler invocation)",
                "actual_cpu":cpu_rows,"isa_scan":isa,"glibc_symbol_versions":glibc,
+               "elf_needed":needed,
                "binary_sha256":sha(a.output),"binary_bytes":a.output.stat().st_size,
                "scope":"distribution release only; ordinary local build and native project Debug unchanged"}
     (a.evidence/"portable-release-build.json").write_text(json.dumps(receipt,sort_keys=True,indent=2)+"\n")

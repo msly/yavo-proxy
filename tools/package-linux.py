@@ -14,6 +14,8 @@ import stat
 import subprocess
 import tarfile
 
+from portable_elf import parse_needed
+
 PIN = "bd761b564bec48729dc22a3157fea4eb7ac9fa0b"
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,8 +70,7 @@ def build(a):
     headers = command("readelf", "-l", str(a.binary))
     require("[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]" in headers,
             "unexpected ELF interpreter")
-    needed = sorted(re.findall(r"\(NEEDED\).*Shared library: \[([^\]]+)\]", command("readelf", "-d", str(a.binary))))
-    require(needed and set(needed) <= {"libc.so.6", "ld-linux-x86-64.so.2"}, "unexpected ELF dependency")
+    needed = parse_needed(command("readelf", "-d", str(a.binary)))
     versions = sorted(set(re.findall(r"\bGLIBC_(\d+\.\d+(?:\.\d+)?)\b",
                                     command("readelf", "--version-info", str(a.binary)))),
                       key=lambda x: tuple(map(int, x.split("."))))
@@ -94,7 +95,8 @@ def build(a):
             portable["target"] == "x86_64-linux-gnu" and portable["actual_cpu"] and
             all(row["cpu"] == "x86-64" and row["avx_avx2_avx512_bmi2_disabled"] for row in portable["actual_cpu"]) and
             portable["isa_scan"]["instructions"] > 0 and not portable["isa_scan"]["avx_or_evex_vector_hits"] and
-            not portable["isa_scan"]["known_post_sse2_instruction_hits"] and portable["glibc_symbol_versions"] == versions,
+            not portable["isa_scan"]["known_post_sse2_instruction_hits"] and portable["glibc_symbol_versions"] == versions and
+            portable["elf_needed"] == needed,
             "missing or inconsistent actual portable release build evidence")
     recipe_commit = git(ROOT, "rev-parse", "HEAD")
     manifest = {

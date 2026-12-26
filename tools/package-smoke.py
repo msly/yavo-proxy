@@ -21,6 +21,8 @@ import tempfile
 import time
 import threading
 
+from portable_elf import parse_needed, require_needed
+
 gate = import_module("verify-receipts")
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -66,7 +68,8 @@ def read_archive(data, expected_hash):
             portable["actual_cpu"] and all(row["cpu"] == "x86-64" and row["avx_avx2_avx512_bmi2_disabled"] for row in portable["actual_cpu"]) and
             portable["isa_scan"]["instructions"] > 0 and not portable["isa_scan"]["avx_or_evex_vector_hits"] and
             not portable["isa_scan"]["known_post_sse2_instruction_hits"] and
-            portable["glibc_symbol_versions"][-1] == info["highest_observed_glibc_symbol"],
+            portable["glibc_symbol_versions"][-1] == info["highest_observed_glibc_symbol"] and
+            portable["elf_needed"] == require_needed(info["elf_needed"]),
             "missing or inconsistent baseline release provenance")
     tests = info["tests"]
     require(tests["status"] == "passed" and tests["native"] == len(gate.NATIVE)
@@ -236,6 +239,9 @@ def smoke(found, info, temp, evidence=None):
     exe = extract / "yavo-proxy"
     require(sha(exe.read_bytes()) == info["binary_sha256"] and exe.stat().st_mode & 0o777 == 0o755,
             "extracted binary identity/mode")
+    elf_needed = parse_needed(subprocess.check_output(["readelf", "-d", str(exe)], text=True))
+    require(elf_needed == info["elf_needed"] == info["portable_release_build"]["elf_needed"],
+            "extracted ELF dependency provenance mismatch")
     # Isolated process environment; not a chroot/container. Nothing from the
     # caller's HOME, proxy variables, credentials, compiler or Zig PATH.
     cleanbin, home = temp / "test-bin", temp / "empty-home"
@@ -397,7 +403,7 @@ def smoke(found, info, temp, evidence=None):
                 "isolation": "fresh extraction; empty HOME; allowlisted child env/PATH; same Linux host, NOT container/chroot",
                 "child_path_tools": sorted(p.name for p in cleanbin.iterdir()),
                 "no_compiler_on_child_path": True, "source_files_in_archive": False,
-                "runtime_glibc": os.confstr("CS_GNU_LIBC_VERSION"), "checks": result,
+                "runtime_glibc": os.confstr("CS_GNU_LIBC_VERSION"), "elf_needed": elf_needed, "checks": result,
                 "named_sample_checks": sample_checks, "multi_outbound_sample_checks": multi_checks,
                 "integration_smoke": {"profiles": additions, "checks": extracted_count,
                     "case_inventory_sha256": gate.inventory_sha256(extracted_cases)}}
