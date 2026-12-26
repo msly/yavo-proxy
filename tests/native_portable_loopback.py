@@ -17,6 +17,7 @@ import re
 import shutil
 import socket
 import struct
+import sys
 import subprocess
 import tempfile
 import threading
@@ -228,7 +229,23 @@ def auth_cases(exe,cases):
             exact_stream(front,'socks5',target,hostname='ALLOWED.PORTABLE.TEST')
         record(cases,8)
 
-def route_cases(exe,cases):
+def unavailable_os_truth(sock,ms):
+    # Keep the same independently owned bound/non-listening socket alive.
+    # An OS may refuse an SYN or spend the caller's deadline. Compare actual
+    # native outcome with the proxy, not an unconditional 502/504 allowance.
+    started=time.monotonic()
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as probe:
+        probe.settimeout(ms/1000)
+        try:probe.connect(endpoint(sock))
+        except ConnectionRefusedError as e:
+            return dict(code=502,kind='native-refused',errno=e.errno,elapsed_ms=round((time.monotonic()-started)*1000))
+        except socket.timeout as e:
+            elapsed=round((time.monotonic()-started)*1000)
+            assert e.errno is None and elapsed>=ms*.85,(e.errno,elapsed,ms)
+            return dict(code=504,kind='native-budget-timeout',errno=e.errno,elapsed_ms=elapsed)
+        raise AssertionError('non-listening owned socket produced a connection')
+
+def route_cases(exe,cases,observations):
     with peer(HOST) as direct,peer(HOST) as target,peer(HOST) as hop:
         p1,p2,ph=[endpoint(s)[1] for s in (direct,target,hop)]
         d=doc('http',[endpoint(direct),endpoint(target)]);d['routes'][key(*endpoint(target))]='hop'
@@ -255,12 +272,45 @@ def route_cases(exe,cases):
                     assert eof(s)==b'';s.shutdown(socket.SHUT_WR);assert eof(c)==b''
             task.result(timeout=TIMEOUT)
         record(cases,9)
-        # An owned bound but non-listening socket is an unambiguous failed dial.
+        # An owned bound but non-listening socket is a failed dial, but the
+        # native platform can return immediate refusal or consume the deadline.
+        # Independently measure both sides of the actual proxy request at the
+        # same configured budget. A mismatch is a real networking defect.
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as unavailable:
             unavailable.bind((HOST,0));d['socks5Upstreams'][0]['port']=endpoint(unavailable)[1]
-            with running(exe,d) as (front,p):
-                http_error(front,request(key(*endpoint(target))),502);no_dial(target)
-                exact_stream(front,'http',direct)
+            before=unavailable_os_truth(unavailable,d['timeoutMs'])
+            elapsed=None
+            try:
+                with running(exe,d) as (front,p):
+                    started=time.monotonic()
+                    try:http_error(front,request(key(*endpoint(target))),before['code'])
+                    finally:elapsed=round((time.monotonic()-started)*1000)
+                    no_dial(target);exact_stream(front,'http',direct)
+            finally:
+                after=unavailable_os_truth(unavailable,d['timeoutMs'])
+                parity={'before':before,'after':after,'required_http_status':before['code'],'proxy_elapsed_ms':elapsed}
+                if sys.exc_info()[0] is not None:print(json.dumps(parity,sort_keys=True),file=sys.stderr)
+            assert before['code']==after['code'] and before['kind']==after['kind'],(before,after)
+            observations['unavailable_native_parity']={**parity,'actual_http_status':before['code']}
+        # Distinct deterministic protocol outcomes in every platform: a real
+        # upstream rejects our greeting (502), or accepts but never responds
+        # until the original bounded timeout (504). No direct fallback in either.
+        for timeout_mode in (False,True):
+            with peer(HOST) as bad_hop:
+                d['socks5Upstreams'][0]['port']=endpoint(bad_hop)[1]
+                d['timeoutMs']=6000
+                def unwilling():
+                    h,_=bad_hop.accept()
+                    with h:
+                        h.settimeout(TIMEOUT);assert exact(h,3)==b'\5\1\0'
+                        if not timeout_mode:h.sendall(b'\5\xff')
+                        assert eof(h)==b''
+                with running(exe,d) as (front,p),concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    task=pool.submit(unwilling);started=time.monotonic();expected=504 if timeout_mode else 502
+                    http_error(front,request(key(*endpoint(target))),expected);elapsed=round((time.monotonic()-started)*1000)
+                    if timeout_mode:assert elapsed>=d['timeoutMs']*.85,(elapsed,d['timeoutMs'])
+                    no_dial(target);task.result(timeout=TIMEOUT);exact_stream(front,'http',direct)
+                observations['intentional_upstream_timeout' if timeout_mode else 'intentional_upstream_refusal']={'actual_http_status':expected,'elapsed_ms':elapsed,'target_no_dial':True}
         record(cases,10)
         d=doc('http',[endpoint(direct),endpoint(target)]);d.pop('protocol');d.pop('listenPort');d['inbounds']=[
             dict(name='web',protocol='http',listenPort=0,workers=1,waiting=1),
@@ -343,14 +393,14 @@ def invalid_and_timeout(exe,cases):
         record(cases,19)
 
 def main(exe):
-    cases=[];q=subprocess.run([exe,'--help'],capture_output=True,timeout=TIMEOUT)
+    cases=[];observations={};q=subprocess.run([exe,'--help'],capture_output=True,timeout=TIMEOUT)
     assert q.returncode==0 and b'--upstream-port' in q.stdout and not q.stderr
     for argv in ([],['--upstream-port','0'],['--upstream-port','65536'],['--upstream-port','9','--upstream-port','9'],['--listen-host','0.0.0.0']):
         q=subprocess.run([exe,*argv],capture_output=True,timeout=TIMEOUT)
         assert q.returncode==2 and b'usage:' in q.stderr and not q.stdout,(argv,q)
-    record(cases,0);direct_cases(exe,cases);auth_cases(exe,cases);route_cases(exe,cases);udp_cases(exe,cases);invalid_and_timeout(exe,cases)
+    record(cases,0);direct_cases(exe,cases);auth_cases(exe,cases);route_cases(exe,cases,observations);udp_cases(exe,cases);invalid_and_timeout(exe,cases)
     assert cases==CASES
     print(json.dumps(dict(status='passed',checks=len(cases),cases=cases,binary_sha256=hashlib.sha256(Path(exe).read_bytes()).hexdigest(),
-        platform=platform.system(),machine=platform.machine(),scope='real independently owned local IPv4/IPv6 sockets, protocol/authorization/finite process cleanup; no Linux-only FD/RSS/signal/TUN/TLS-termination claims'),sort_keys=True))
+        platform=platform.system(),machine=platform.machine(),observations=observations,scope='real independently owned local IPv4/IPv6 sockets, protocol/authorization/finite process cleanup; no Linux-only FD/RSS/signal/TUN/TLS-termination claims'),sort_keys=True))
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('exe',type=Path);main(str(p.parse_args().exe.resolve()))

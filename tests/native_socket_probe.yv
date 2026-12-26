@@ -1,0 +1,85 @@
+use std/{net, os, tcp}
+
+fn failure(stage: str, e: tcp.Error) -> int {
+    match e {
+        .Io(code) => println("${stage} Io ${code}")
+        .InvalidArgument => println("${stage} InvalidArgument")
+        .Timeout => println("${stage} Timeout")
+        .Closed => println("${stage} Closed")
+    }
+    return 1
+}
+
+fn legacyPayload(client: int, accepted: int) -> () ! tcp.Error {
+    let value: Vec[byte] = [42]
+    try tcp.write(client, value, 1000)
+    let input = try tcp.read(accepted, 1, 1000)
+    assert(input.len() == 1 && input[0] == 42)
+}
+
+fn legacyExchange(listener: int, port: int) -> () ! tcp.Error {
+    let client = try tcp.connect(port, 1000)
+    let accepted = tcp.accept(listener, 1000) catch e {
+        let _ = tcp.close(client)
+        return err(e)
+    }
+    legacyPayload(client, accepted) catch e {
+        let _ = tcp.close(client)
+        let _ = tcp.close(accepted)
+        return err(e)
+    }
+    tcp.close(client) catch e {
+        let _ = tcp.close(accepted)
+        return err(e)
+    }
+    try tcp.close(accepted)
+}
+
+// Probe the legacy API as well as typed bind. Do not expose native handles.
+fn legacy() -> int {
+    let listener = tcp.listen() catch e { return failure("legacy-listen", e) }
+    let port = tcp.port(listener) catch e {
+        let _ = tcp.close(listener)
+        return failure("legacy-port", e)
+    }
+    legacyExchange(listener, port) catch e {
+        let _ = tcp.close(listener)
+        return failure("legacy-exchange", e)
+    }
+    tcp.close(listener) catch e { return failure("legacy-close", e) }
+    println("OK legacy ${port} closed")
+    return 0
+}
+
+fn typed(ip: str, port: int, occupied: bool) -> int {
+    var listener = net.bind(Endpoint{ip: ip.toString(), port: port}) catch e { return failure("bind", e) }
+    let assigned = net.port(listener) catch e { return failure("port", e) }
+    if !occupied {
+        let client = net.connect(Endpoint{ip: ip.toString(), port: assigned}, 1000) catch e { return failure("connect", e) }
+        let accepted = net.accept(listener, 1000) catch e { return failure("accept", e) }
+        let payload: Vec[byte] = [0, 255, 42]
+        net.write(client, payload, 1000) catch e { return failure("write", e) }
+        let input = net.read(accepted, 3, 1000) catch e { return failure("read", e) }
+        assert(input.len() > 0)
+        // TCP may split a write; this independent diagnostic only proves the
+        // opened loopback connection delivered the first byte.
+        assert(input[0] == 0)
+    }
+    net.closeListener(&listener) catch e { return failure("close", e) }
+    println("OK typed ${assigned} closed")
+    return 0
+}
+
+fn main() {
+    let argv = os.args()
+    if argv.len() == 2 && argv[1] == "legacy" {
+        let rc = legacy()
+        if rc != 0 { os.exit(rc) }
+        return
+    }
+    if argv.len() != 4 || (argv[1] != "127.0.0.1" && argv[1] != "::1") || (argv[3] != "free" && argv[3] != "occupied") { os.exit(2) }
+    let port = argv[2].parseInt() ?? -1
+    if port < 0 || port > 65535 || (argv[3] == "occupied" && port == 0) { os.exit(2) }
+    let rc = typed(argv[1], port, argv[3] == "occupied")
+    if rc != 0 { os.exit(rc) }
+}

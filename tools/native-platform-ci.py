@@ -211,6 +211,11 @@ def main(a):
     # accidental highly-tuned runner CPU. Actual local execution is mandatory.
     run.run('ordinary-release-build',[compiler,'build','app/main.yv','--target',settings['target'],'--release','-o',release],timeout=600)
     abi=inspect_pe(release) if settings['system']=='Windows' else inspect_macho(release,run)
+    # Actual independent diagnostic before claiming any protocol success.
+    # Keep every existing native/product gate unchanged.
+    socket_probe=b/('socket-probe'+settings['exe'])
+    run.run('native-socket-diagnostic-build',[compiler,'build','tests/native_socket_probe.yv','-o',socket_probe],timeout=600)
+    run.run('native-socket-diagnostic',[sys.executable,'-B',ROOT/'tests/native_socket_probe.py',socket_probe],timeout=120)
     gates={}
     for profile,exe in [('debug',debug),('release',release)]:
         before=sha(exe);q=run.run(profile+'-native-protocols',[sys.executable,'-B',ROOT/'tests/native_portable_loopback.py',exe],timeout=360)
