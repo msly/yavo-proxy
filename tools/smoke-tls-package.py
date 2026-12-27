@@ -92,10 +92,10 @@ def main(a):
                           cwd=root,env=env,capture_output=True,timeout=180)
     remote_path.write_bytes(remote.stdout);(a.work/"upstream-remote.stderr").write_bytes(remote.stderr)
     require(remote.returncode==0,"independent extracted remote TLS suite failed")
-    verified=subprocess.run([sys.executable,"-B",ROOT/"tools/verify-upstream-remote.py",binary,remote_path,"--tls"],
+    remote_checked=subprocess.run([sys.executable,"-B",ROOT/"tools/verify-upstream-remote.py",binary,remote_path,"--tls"],
                             env=env,capture_output=True,timeout=30)
-    require(verified.returncode==0,"extracted remote TLS receipt failed")
-    remote_gate=json.loads(verified.stdout)
+    require(remote_checked.returncode==0,"extracted remote TLS receipt failed")
+    remote_gate=json.loads(remote_checked.stdout)
     result={"status":"passed","archive_sha256":archive_hash,"binary_sha256":build["binary_sha256"],
             "checks":sum(len(v) for v in actual_cases.values()),
             "suites":{k:len(v) for k,v in actual_cases.items()},
