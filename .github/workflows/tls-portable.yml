@@ -111,8 +111,8 @@ jobs:
           set -euo pipefail
           W="$RUNNER_TEMP/tls-portable-build"
           E="$RUNNER_TEMP/tls-portable-evidence"
-          python3 -B tests/resolver_endpoint_loopback.py "$W/yavo-proxy-tls" | tee "$E/p37-resolver-endpoint.json"
-          python3 -B tools/verify-resolver-endpoint.py "$W/yavo-proxy-tls" "$E/p37-resolver-endpoint.json" | tee "$E/p37-resolver-endpoint-gate.json"
+          python3 -B tests/resolver_endpoint_loopback.py "$W/yavo-proxy-tls" --tls | tee "$E/p37-resolver-endpoint.json"
+          python3 -B tools/verify-resolver-endpoint.py "$W/yavo-proxy-tls" "$E/p37-resolver-endpoint.json" --tls | tee "$E/p37-resolver-endpoint-gate.json"
       - name: Actual portable candidate archive (native external platform gate still required)
         run: |
           set -euo pipefail
@@ -157,8 +157,8 @@ jobs:
             /usr/bin/python3 -B tests/http_outbound_loopback.py "$S/yavo-proxy-tls-portable/yavo-proxy-tls" --tls | tee "$E/p36-http-outbound-extracted.json"
           python3 -B tools/verify-http-outbound.py "$S/yavo-proxy-tls-portable/yavo-proxy-tls" "$E/p36-http-outbound-extracted.json" --tls | tee "$E/p36-http-outbound-extracted-gate.json"
           env -i PATH=/usr/bin:/bin HOME="$S/home" TMPDIR="$S/tmp" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 \
-            /usr/bin/python3 -B tests/resolver_endpoint_loopback.py "$S/yavo-proxy-tls-portable/yavo-proxy-tls" | tee "$E/p37-resolver-endpoint-extracted.json"
-          python3 -B tools/verify-resolver-endpoint.py "$S/yavo-proxy-tls-portable/yavo-proxy-tls" "$E/p37-resolver-endpoint-extracted.json" | tee "$E/p37-resolver-endpoint-extracted-gate.json"
+            /usr/bin/python3 -B tests/resolver_endpoint_loopback.py "$S/yavo-proxy-tls-portable/yavo-proxy-tls" --tls | tee "$E/p37-resolver-endpoint-extracted.json"
+          python3 -B tools/verify-resolver-endpoint.py "$S/yavo-proxy-tls-portable/yavo-proxy-tls" "$E/p37-resolver-endpoint-extracted.json" --tls | tee "$E/p37-resolver-endpoint-extracted-gate.json"
       - name: Upload actual tested portable binary and notices
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

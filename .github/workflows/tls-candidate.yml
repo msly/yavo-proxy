@@ -244,11 +244,11 @@ jobs:
         run: |
           set -euo pipefail
           E="$RUNNER_TEMP/tls-evidence"
-          python3 -B tests/resolver_endpoint_loopback.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" | tee "$E/resolver-endpoint-release.json"
+          python3 -B tests/resolver_endpoint_loopback.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" --tls | tee "$E/resolver-endpoint-release.json"
           ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-            python3 -B tests/resolver_endpoint_loopback.py "$RUNNER_TEMP/tls-san/proxy-tls-san" | tee "$E/resolver-endpoint-san.json"
-          python3 -B tools/verify-resolver-endpoint.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" "$E/resolver-endpoint-release.json" | tee "$E/resolver-endpoint-release-gate.json"
-          python3 -B tools/verify-resolver-endpoint.py "$RUNNER_TEMP/tls-san/proxy-tls-san" "$E/resolver-endpoint-san.json" | tee "$E/resolver-endpoint-san-gate.json"
+            python3 -B tests/resolver_endpoint_loopback.py "$RUNNER_TEMP/tls-san/proxy-tls-san" --tls | tee "$E/resolver-endpoint-san.json"
+          python3 -B tools/verify-resolver-endpoint.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" "$E/resolver-endpoint-release.json" --tls | tee "$E/resolver-endpoint-release-gate.json"
+          python3 -B tools/verify-resolver-endpoint.py "$RUNNER_TEMP/tls-san/proxy-tls-san" "$E/resolver-endpoint-san.json" --tls | tee "$E/resolver-endpoint-san-gate.json"
       - name: Package the same actual tested TLS binary and verify fresh extraction
         run: |
           set -euo pipefail

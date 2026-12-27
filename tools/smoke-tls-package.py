@@ -108,12 +108,12 @@ def main(a):
     (a.work/"http-outbound.stderr").write_bytes(http.stderr)
     require(http.returncode==0,"extracted HTTP outbound TLS suite failed")
     http_gate=import_module("verify-http-outbound").verify(binary,json.loads(http.stdout),True)
-    resolver=subprocess.run([sys.executable,"-B",ROOT/"tests/resolver_endpoint_loopback.py",binary],
+    resolver=subprocess.run([sys.executable,"-B",ROOT/"tests/resolver_endpoint_loopback.py",binary,"--tls"],
                             cwd=root,env=env,capture_output=True,timeout=120)
     (a.work/"resolver-endpoint.stdout").write_bytes(resolver.stdout)
     (a.work/"resolver-endpoint.stderr").write_bytes(resolver.stderr)
     require(resolver.returncode==0,"extracted resolver endpoint TLS suite failed")
-    resolver_gate=import_module("verify-resolver-endpoint").verify(binary,json.loads(resolver.stdout))
+    resolver_gate=import_module("verify-resolver-endpoint").verify(binary,json.loads(resolver.stdout),True)
     result={"status":"passed","archive_sha256":archive_hash,"binary_sha256":build["binary_sha256"],
             "checks":sum(len(v) for v in actual_cases.values()),
             "suites":{k:len(v) for k,v in actual_cases.items()},
