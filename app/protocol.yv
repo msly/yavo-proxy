@@ -340,3 +340,32 @@ pub fn responseHead(head: str, headOnly: bool) -> ?ResponsePlan {
     }
     return none
 }
+
+
+// RFC9110 9.3.6 / RFC9112: any successful 2xx CONNECT response switches
+// to the tunnel immediately after the empty line, not a response body.
+// Validate the strict supported header grammar, but ignore CL/TE here;
+// even a broken proxy sending these cannot change the tunnel framing.
+pub fn connectResponseHead(head: str) -> bool {
+    if head.len() > responseHeadLimit() { return false }
+    let first = head.find("\r\n") ?? return false
+    let line = head[0..first]
+    if line.len() < 13 || (line[0..9] != "HTTP/1.1 " && line[0..9] != "HTTP/1.0 ") || line[12] != ' ' { return false }
+    let status = route.decimal(line[9..12])
+    if status < 200 || status > 299 { return false }
+    for i in 13..line.len() {
+        let c = line[i]
+        if (c < 32 && c != 9) || c > 126 { return false }
+    }
+    var fields = 0
+    var at = first + 2
+    while at < head.len() {
+        let end = head[at..head.len()].find("\r\n") ?? return false
+        if end == 0 { return at + 2 == head.len() }
+        if fields >= fieldLimit() { return false }
+        let _ = fieldAt(head, at, at + end) ?? return false
+        fields += 1
+        at += end + 2
+    }
+    return false
+}

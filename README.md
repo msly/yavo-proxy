@@ -676,3 +676,17 @@ P35 的 `targetPolicy` 是与仅路由既有授权目标的 `routeRules` 分离�
 和 [离线预检示例](configs/target-policy.json)。请求级DNS支持完整有界CNAME链，
 所有最终地址按用户指定CIDR和端口校验后仅选择一次。旧精确白名单、
 静态/DNS别名和TUN/UDP合同不扩大。
+
+
+### Explicit typed outbound configuration (Linux)
+
+The optional v2 `outbounds` list provides direct routing to a named
+standard SOCKS5 or HTTP CONNECT upstream; direct remains a built-in
+outbound. No implicit fallback, no source-based privilege expansion.
+HTTP CONNECT ingress works through a clear or CA/name-verified TLS HTTP
+upstream; single-request GET/HEAD works through the clear HTTP hop.
+SOCKS and TUN cannot use the HTTP hop because they cannot derive the
+actual SOCKS BND endpoint. See QUICKSTART and the HTTP sample.
+The P36 gate is a separate named inventory; old tests retain their original
+assertions. Combined product assembly additionally checks the independent
+native witness and includes optional user-service templates.

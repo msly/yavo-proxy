@@ -145,15 +145,13 @@ curl -qfsS --noproxy '' --proxy 'http://[::1]:18081' 'http://[::1]:18080/probe.t
 ```
 
 应得到相同演示正文。可以省略 listenIp，仍用默认 IPv4 入站连接 IPv6 目标。
-只接受明确授权的括号数值 IPv6:端口；静态 hostname 别名与显式受控 AAAA（`dnsHosts6`）可选。UDP 需下方单独显式授权；仍不支持地址范围、scope/zone、任意或公共监听。真正非回环连接未验收。
+只接受明确授权的括号数值 IPv6:端口；静态 hostname 别名与显式受控 AAAA（`dnsHosts6`）可选。UDP 需下方单独显式授权；仍不支持地址范围、scope/zone、任意或公共监听。私有 Linux 网络命名空间中已实测非回环文档地址；未测试真实互联网服务。
 
 ## 3. 使用自己的配置
 
 用 `umask 077` 创建私有配置文件并通过 `--config FILE` 启动；不要混用 CLI 选项。
 默认监听 127.0.0.1；显式 v2 IPv6 模式可改为仅 ::1。旧单入口只有一种协议；v2 可选具名多入口或明确的 mixed 模式。
-显式 v2 才可授权非回环数值目标（IPv6 还需 ipv6:true），每项精确 endpoint:port，最多16项，逐目标指定 direct 或本机
-受信 SOCKS5 上游。v2 未在真实非回环网络拨号验收；实测只连接自建回环，
-IPv4 非回环边界用合成连接守卫核对参数；IPv6 非回环仅验证纯配置/选择，均未出网。不允许任意目标或公共代理。
+显式 v2 才可授权非回环数值目标（IPv6 还需 ipv6:true），每项精确 endpoint:port，最多16项，逐目标指定 direct 或明确受信的具名上游。默认上游为 127.0.0.1；非默认数值上游需 remote:true。IPv4/IPv6 非回环文档地址已在独立 Linux 私有网络命名空间实测，不代表访问过真实公网。默认拒绝未授权的目标，不提供公共代理。
 
 可选 `auth` 包含 `username` / `password` 两个 1..255 UTF-8 字节的私有值。
 请在自己的私有文件里设唯一强凭据（文件权限 0600），不把真实密码写进
@@ -166,7 +164,7 @@ IPv4 非回环边界用合成连接守卫核对参数；IPv6 非回环仅验证�
 | --- | --- |
 | version、protocol、listenPort、timeoutMs | 严格版本/协议、回环监听端口、握手和默认绝对会话期限 |
 | targetIp、targetPorts（v1） | 只允许 127.0.0.1 的明确端口 |
-| targets、routes（v2） | 确切 IPv4:port 或 opt-in [IPv6]:port 到 direct 或一个精确具名受信本机 SOCKS5 上游 |
+| targets、routes（v2） | 确切 IPv4:port 或 opt-in [IPv6]:port 到 direct 或明确具名受信出站 |
 | ipv6、listenIp（v2） | 默认关闭/127.0.0.1；ipv6:true 允许 IPv6 TCP，listenIp 可为 ::1（仅 IPv6） |
 | socks5Upstream | 旧单个明确本机上游，不允许自动直连兜底 |
 | socks5Upstreams（v2） | 1..4 个具名本机 SOCKS5 上游，逐目标精确选择；与旧单上游字段互斥，无故障回退 |
@@ -218,9 +216,7 @@ v1/v2 旧行为不变；配置严格拒绝未知键、重复键、错类型和�
 不自动读取用户目录或系统 DNS 配置。旧单入口默认2个 worker、4个用户态排队位置。
 持续流量不会改变原先默认绝对期限；显式 TCP 长会话支持有界最长1小时。
 HTTPS 是标准 CONNECT/SOCKS 隧道上的不透明 TLS 透传，证书校验仍由客户端完成，
-没有原生 TLS 终结。显式 v2 UDP 支持同族回环后端（可与客户端地址族不同），不支持混合家族后端、非回环 UDP、域名 UDP 或经上游/TLS 的 UDP。尚未实现或验收：TUN、其他代理协议、
-完整 HTTP 方法/请求体/持久连接/chunked 响应、通用 DNS、信号排空、跨平台实机、
-真实非回环连接。不得用此候选冒充完整 sing-box。
+没有原生 TLS 终结。显式 v2 UDP 支持同族回环后端及明确授权的 udpExternal 单族子集，不支持域名或经上游/TLS 的 UDP。统一 Linux 包另有独立隔离 TUN 入口，见包内 README 与 product/README.md；此普通包自身不改系统路由。普通代理已另做 Windows/macOS 原生验收，TLS 和 TUN 的这两个平台仍有限制。当前不支持完整 HTTP 方法/请求体/持久连接/chunked 响应、通用 DNS、所有 sing-box 协议；真实非回环验收只在自建私有网络内进行。
 
 ## 4. 身份与许可
 
@@ -265,8 +261,10 @@ RFC 1929 用户名/密码。以下只是文档示例，两个 IP 属于文档地
 
 ```sh
 chmod 600 proxy.json
-yavo-proxy-tls --check-config proxy.json
-yavo-proxy-tls --config proxy.json
+# 安装包默认路径；这里在自己的私有配置/CA目录执行。
+APP="$HOME/.yavo-proxy/current/bin"
+"$APP/yavo-proxy-tls" --check-config proxy.json
+"$APP/yavo-proxy-tls" --config proxy.json
 ```
 
 `--check-config FILE` 只解析现行配置并验证本地 TLS 信任材料，
@@ -289,8 +287,8 @@ yavo-proxy-tls --config proxy.json
   对需要上游信道保密的场景，用匹配 CA/SNI 的 `yavo-proxy-tls`；
   TLS 失败不可切回明文或 direct。信任文件相对启动工作目录；
   不自动选择系统 CA、环境变量、主机名 bootstrap DNS 或备用路由。
-- 当前仍需明确写出每个授权目标数值 endpoint（或旧显式静态/DNS
-  名称授权）。不支持任意目标、订阅导入、HTTP CONNECT 出站、通用 DNS，
+- 目标必须由精确 endpoint、已授权名称或下文显式 targetPolicy 授权。
+  不支持默认任意目标、订阅导入、通用 DNS，
   不改宿主路由。TUN 模式继续使用现有安全隔离方式，未扩大 UDP 授权。
 
 ## 日常 TCP 目标政策（显式 v2，P35）
@@ -334,3 +332,43 @@ authority/additional、DNSSEC、EDNS、UDP 或缓存，需受信递归解析器�
 普通HTTP GET/HEAD direct/明文SOCKS 路径。TLS-SOCKS5出站仍不支持非CONNECT HTTP；
 TLS上游CA/SNI和认证合同不变。旧UDP仅精确子集；TUN入口明确拒绝 `targetPolicy`，
 不生成宽泛系统路由。监听仍只能本机环回；不提供公共中继，不声称所有sing-box协议。
+
+
+## 具名标准 HTTP CONNECT 出站（显式 v2）
+
+使用新字段 `outbounds`，不得与旧具名或单一出站字段混用。
+每项 `name`、`type`（`http` 或 `socks5`）、数值 `ip`、`port` 严格验证。
+非默认上游需 `remote:true`；可选成对 username/password（HTTP 使用 Basic），
+成对 tlsName/tlsCa 仍使用已有证书和名称验证，仅 TLS-capable 入口支持。
+真实口令不得写入命令行/日志。明文 HTTP Basic 会向上游暴露口令。
+路由只选择一个已授权出口，无备用/明文/direct fallback。
+
+统一包已安装时，在无关 cwd 开始也可安全准备自己的配置：
+
+```sh
+APP="$HOME/.yavo-proxy/current/bin"
+CFG="$HOME/.config/yavo-proxy"
+umask 077
+mkdir -p "$CFG"
+(set -C; cat "$HOME/.yavo-proxy/current/package/ordinary/config-http-outbounds.json" > "$CFG/http-example.json")
+"$APP/yavo-proxy" --check-config "$CFG/http-example.json"
+```
+
+示例是文档地址，不是真服务，需修改授权目标和可信上游后才运行。
+检查配置不连接网络。实际运行 `"$APP/yavo-proxy" --config "$CFG/http-example.json"`。
+TLS 配置中的 CA 是严格相对**启动工作目录**（不读取环境信任或绝对路径），
+例如在私有配置目录放置操作者自己的 CA 文件，`cd "$CFG"` 后运行
+`"$APP/yavo-proxy-tls" --check-config yavo-proxy-tls.json` 再启动。
+不支持隐式上游 hostname bootstrap 或系统 DNS。
+
+HTTP 入站 CONNECT 可经明文或已验证 TLS 的 HTTP CONNECT 上游，成功仅传递
+实际字节；直接用已授权数值 authority 发送握手。普通 GET/HEAD 可经
+明文 HTTP CONNECT 上游，TLS 上游的普通非CONNECT HTTP仍明确拒绝。
+HTTP 出站不返回 SOCKS5 所要求的已真实绑定端点，故 SOCKS5 CONNECT
+到 HTTP 出站返回 REP7，TUN 入口也在启动时拒绝这类配置，不伪造 BND。
+保留正常 SOCKS5 出站或 direct 的真实 BND 和原有 UDP 约束。
+
+可选统一包内 `service/yavo-proxy.service` 和 `service/yavo-proxy-tls.service`
+为 systemd 用户级模板，默认安装前缀及上述配置目录；手动复制、检查及启动。
+普通信号行为不变；TLS 模板显式请求现有有界协作停机。
+安装器不会自动创建、启用或重启服务，亦不会修改 PATH/宿主路由。

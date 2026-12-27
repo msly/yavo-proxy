@@ -156,7 +156,7 @@ fn outboundName(name: str) -> bool {
     return true
 }
 
-fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target, named: bool, allow6: bool) -> Upstream ! ConfigError {
+fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target, named: bool, typed: bool, allow6: bool) -> Upstream ! ConfigError {
     var keys: Vec[String] = ["name".toString(), "ip".toString(), "port".toString()]
     if named {
         keys.push("tlsName".toString())
@@ -164,6 +164,7 @@ fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target, named
         keys.push("remote".toString())
         keys.push("username".toString())
         keys.push("password".toString())
+        if typed { keys.push("type".toString()) }
     }
     let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
         return err(issue(e.code, span.start + e.offset))
@@ -201,6 +202,13 @@ fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target, named
     }
     var result = Upstream{name: name, port: port}
     if remote { result.endpoint = some(endpoint) }
+    if typed {
+        if parts[8].start < 0 { return err(issue("outbound-type", span.start)) }
+        let typePos = absoluteSpan(span, parts[8])
+        let kind = try stringAt(text, typePos)
+        if kind != "socks5" && kind != "http" { return err(issue("outbound-type", typePos.start)) }
+        result.httpConnect = kind == "http"
+    }
     if named {
         if (parts[3].start < 0) != (parts[4].start < 0) { return err(issue("upstream-tls-pair", span.start)) }
         if parts[3].start >= 0 {
@@ -248,7 +256,7 @@ fn entryEnd(text: str, start: int, end: int) -> int {
     return end
 }
 
-fn parseUpstreams(text: str, span: JsonSpan, listen: int, targets: []Target, allow6: bool) -> Vec[Upstream] ! ConfigError {
+fn parseUpstreams(text: str, span: JsonSpan, listen: int, targets: []Target, allow6: bool, typed: bool) -> Vec[Upstream] ! ConfigError {
     if text[span.start] != '[' { return err(issue("expected-upstreams-array", span.start)) }
     let end = span.end - 1
     var start = span.start + 1
@@ -258,7 +266,7 @@ fn parseUpstreams(text: str, span: JsonSpan, listen: int, targets: []Target, all
     loop {
         if entries.len() >= 4 { return err(issue("too-many-upstreams", start)) }
         let stop = entryEnd(text, start, end)
-        let item = try upstreamSpec(text, JsonSpan{start: start, end: stop}, listen, targets, true, allow6)
+        let item = try upstreamSpec(text, JsonSpan{start: start, end: stop}, listen, targets, true, typed, allow6)
         // New named configuration reserves direct in all ASCII spellings.
         // Keep the old singular field's original case-sensitive grammar.
         if route.sameAscii(item.name, "direct") { return err(issue("upstream-name", start)) }
@@ -282,7 +290,7 @@ fn targetKeys(allowed: []Target, multi: bool) -> Vec[String] {
 }
 
 fn routePlan(text: str, upstream: JsonSpan, upstreams: JsonSpan, mapping: JsonSpan, listen: int,
-    targets: sink Vec[Target], multi: bool, allow6: bool, ruleMode: bool, policyMode: bool) -> RoutePlan ! ConfigError {
+    targets: sink Vec[Target], multi: bool, allow6: bool, ruleMode: bool, policyMode: bool, typed: bool) -> RoutePlan ! ConfigError {
     var plan = RoutePlan{targets: targets, multiAddress: multi, ipv6: allow6}
     if mapping.start < 0 && !ruleMode && (!policyMode || plan.targets.len() != 0) {
         // Explicit v2 requires one route for every endpoint, even direct.
@@ -292,11 +300,11 @@ fn routePlan(text: str, upstream: JsonSpan, upstreams: JsonSpan, mapping: JsonSp
         return plan
     }
     if upstream.start >= 0 {
-        let spec = try upstreamSpec(text, upstream, listen, plan.targets, false, allow6)
+        let spec = try upstreamSpec(text, upstream, listen, plan.targets, false, false, allow6)
         plan.upstreamPort = spec.port
         plan.upstreams.push(spec)
     } else if upstreams.start >= 0 {
-        plan.upstreams = try parseUpstreams(text, upstreams, listen, plan.targets, allow6)
+        plan.upstreams = try parseUpstreams(text, upstreams, listen, plan.targets, allow6, typed)
         plan.namedUpstreams = true
     }
     if ruleMode || (policyMode && mapping.start < 0) { return plan }
@@ -690,14 +698,14 @@ fn rootSlots(text: str, keys: []String) -> Vec[JsonSpan] ! ConfigError {
             // A valid JSON document with a new explicit array can still
             // report root duplicates/unknown keys after that array. Preserve
             // the original shallower diagnostic for unrelated old inputs.
-            let named = ["inbounds".toString(), "socks5Upstreams".toString(), "routeRules".toString(), "udpExternal".toString(), "targetPolicy".toString()]
+            let named = ["inbounds".toString(), "socks5Upstreams".toString(), "routeRules".toString(), "udpExternal".toString(), "targetPolicy".toString(), "outbounds".toString()]
             let found = json.selectObject(text, named, 4) catch _ {
                 return err(issue(shallow.code, shallow.offset))
             }
-            if found[0].start >= 0 || found[1].start >= 0 || found[2].start >= 0 || found[3].start >= 0 || found[4].start >= 0 { return err(issue(deeper.code, deeper.offset)) }
+            if found[0].start >= 0 || found[1].start >= 0 || found[2].start >= 0 || found[3].start >= 0 || found[4].start >= 0 || found[5].start >= 0 { return err(issue(deeper.code, deeper.offset)) }
             return err(issue(shallow.code, shallow.offset))
         }
-        if expanded[21].start < 0 && expanded[22].start < 0 && expanded[23].start < 0 && expanded[24].start < 0 && expanded[25].start < 0 { return err(issue(shallow.code, shallow.offset)) }
+        if expanded[21].start < 0 && expanded[22].start < 0 && expanded[23].start < 0 && expanded[24].start < 0 && expanded[25].start < 0 && expanded[26].start < 0 { return err(issue(shallow.code, shallow.offset)) }
         return expanded
     }
 }
@@ -819,7 +827,7 @@ fn parseInbounds(text: str, span: JsonSpan, allow6: bool, routing: RoutePlan, id
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString(), "udpTargets".toString(), "inbounds".toString(), "socks5Upstreams".toString(), "routeRules".toString(), "udpExternal".toString(), "targetPolicy".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString(), "udpTargets".toString(), "inbounds".toString(), "socks5Upstreams".toString(), "routeRules".toString(), "udpExternal".toString(), "targetPolicy".toString(), "outbounds".toString()]
     let slots = try rootSlots(text, keys)
     let named = slots[21].start >= 0
     for i in 0..4 {
@@ -849,6 +857,12 @@ pub fn parse(text: str) -> Config ! ConfigError {
         if !multi { return err(issue("upstreams-v2-only", slots[22].start)) }
         if slots[8].start >= 0 { return err(issue("upstreams-exclusive", slots[22].start)) }
     }
+    let typed = slots[26].start >= 0
+    if typed && (!multi || slots[8].start >= 0 || slots[22].start >= 0) {
+        return err(issue("outbounds-exclusive-v2", slots[26].start))
+    }
+    var upstreamList = slots[22]
+    if typed { upstreamList = slots[26] }
     let ruleMode = slots[23].start >= 0
     if ruleMode {
         if !multi { return err(issue("route-rules-v2-only", slots[23].start)) }
@@ -910,7 +924,7 @@ pub fn parse(text: str) -> Config ! ConfigError {
         if udp && protocol != "socks5" { return err(issue("udp-protocol", span.start)) }
         if udp && multi && slots[20].start < 0 && slots[24].start < 0 { return err(issue("udp-v2-unsupported", span.start)) }
     }
-    var routing = try routePlan(text, slots[8], slots[22], slots[9], listen, targets, multi, allow6, ruleMode, policyMode)
+    var routing = try routePlan(text, slots[8], upstreamList, slots[9], listen, targets, multi, allow6, ruleMode, policyMode, typed)
     if policyMode { routing.policies = try parsePolicies(text, slots[25], routing) }
     // Alias rules depend on the already authorized static/DNS endpoint
     // identities. In the new mode finish this validation before assigning

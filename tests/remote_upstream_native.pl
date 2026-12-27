@@ -10,11 +10,12 @@ use POSIX qw(WNOHANG);
 use Socket qw(AF_INET AF_INET6 SOCK_STREAM SHUT_WR inet_pton);
 use JSON::PP;
 use Digest::SHA qw(sha256_hex);
+use MIME::Base64 qw(encode_base64);
 use Time::HiRes qw(time sleep);
 use Cwd qw(abs_path);
 use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC);
 my ($host_net,$host_user,$ordinary,$tls,$policy_mode)=@ARGV;
-die "arguments\n" unless (@ARGV==4 || (@ARGV==5 && $policy_mode eq '--target-policy')) && $ordinary=~m{^/} && $tls=~m{^/}
+die "arguments\n" unless (@ARGV==4 || (@ARGV==5 && ($policy_mode eq '--target-policy'||$policy_mode eq '--http-outbound'))) && $ordinary=~m{^/} && $tls=~m{^/}
     && -f $ordinary && -x $ordinary && !-l $ordinary && -f $tls && -x $tls && !-l $tls;
 my $here=readlink('/proc/self/ns/net');my $user=readlink('/proc/self/ns/user');
 my $parent=readlink('/proc/'.getppid().'/ns/net');
@@ -78,7 +79,7 @@ my $name='p34-fixture-user';my $secret='p34-fixture-secret';
 my $auth_packet=pack('CC',1,length $name).$name.pack('C',length $secret).$secret;
 my @results;
 sub scenario{
-    my($label,$version,$hop_ip,$target_ip,$action,$policy_kind)=@_;
+    my($label,$version,$hop_ip,$target_ip,$action,$policy_kind,$http_mode)=@_;
     my $origin=listener($target_ip);
     my $target_port=$origin->sockport;my $target=authority($target_ip,$target_port);
     my $hop=listener($hop_ip);my $hop_port=$hop->sockport;
@@ -93,6 +94,7 @@ sub scenario{
     if($version){$entry->{tlsName}=($action eq 'wrong-name'?'wrong.p34.test':'remote.p34.test');$entry->{tlsCa}=($action eq 'wrong-ca'?'wrong.pem':'good.pem')}
     my $config={version=>2,protocol=>'http',listenPort=>0,timeoutMs=>6000,ipv6=>JSON::PP::true,
        targets=>[$target],routes=>{$target=>'chosen'},socks5Upstreams=>[$entry]};
+    if($http_mode){$entry->{type}='http';$config->{outbounds}=delete $config->{socks5Upstreams}}
     my $resolver;my $front_target=$target;
     if(defined $policy_kind){
         delete $config->{targets};delete $config->{routes};
@@ -150,22 +152,31 @@ sub scenario{
         my $state=slurp($serv->{log});
         must($state=~/read client hello/i && $state=~/write certificate/i,"no actual TLS certificate exchange observed");
         $res->{actual_tls_certificate_exchange}=JSON::PP::true;
-        $res->{zero_decrypted_socks}=JSON::PP::true;$res->{server_wait_status}=$st;
+        if($http_mode){$res->{zero_decrypted_http}=JSON::PP::true}else{$res->{zero_decrypted_socks}=JSON::PP::true}
+        $res->{server_wait_status}=$st;
     }else{
-        must(exact($wire_out,3) eq "\x05\x01\x02","RFC1929 only greeting");
-        tx($wire_in,"\x05\x02");must(exact($wire_out,length $auth_packet) eq $auth_packet,"actual synthetic credentials differ");
+        if($http_mode){
+            my $expected="CONNECT $target HTTP/1.1\r\nHost: $target\r\nProxy-Authorization: Basic ".encode_base64("$name:$secret",'')."\r\n\r\n";
+            must(head($wire_out) eq $expected,"actual numeric HTTP CONNECT and synthetic Basic");
+            $res->{numeric_http_connect}=JSON::PP::true;
+        }else{
+            must(exact($wire_out,3) eq "\x05\x01\x02","RFC1929 only greeting");
+            tx($wire_in,"\x05\x02");must(exact($wire_out,length $auth_packet) eq $auth_packet,"actual synthetic credentials differ");
+        }
         if($action eq 'wrong-password'){
-            tx($wire_in,"\x01\x01");must(head($front)=~/^HTTP\/1\.1 502 /,"auth refusal");
+            tx($wire_in,$http_mode?"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=fixture\r\n\r\n":"\x01\x01");must(head($front)=~/^HTTP\/1\.1 502 /,"auth refusal");
             close $front;
             if($version){close $wire_in;finish($serv,undef)}
             ready($wire_out,'r');my $n=sysread($wire_out,my $b,64);must(defined($n)&&$n==0,"failed credentials followed by CONNECT");
             must(!IO::Select->new($origin)->can_read(.15),"failed credentials reached origin");
             $res->{zero_target}=JSON::PP::true;
         }else{
-            tx($wire_in,"\x01\x00");my $expected=packet(1,$target_ip,$target_port);
-            must(exact($wire_out,length $expected) eq $expected,"actual authorized numeric target");
+            if(!$http_mode){
+                tx($wire_in,"\x01\x00");my $expected=packet(1,$target_ip,$target_port);
+                must(exact($wire_out,length $expected) eq $expected,"actual authorized numeric target");
+            }
             my $direct=connect_at($target_ip,$target_port);ready($origin,'r');my $backend=$origin->accept;must($backend,"origin accept");
-            cloexec($backend);tx($wire_in,packet(0,$direct->sockhost,$direct->sockport));
+            cloexec($backend);tx($wire_in,$http_mode?"HTTP/1.1 200 Connection Established\r\n\r\n":packet(0,$direct->sockhost,$direct->sockport));
             must(head($front)=~/^HTTP\/1\.1 200 /,"successful CONNECT");
             my $request="GET /p34-installed HTTP/1.1\r\nHost: $target\r\nConnection: close\r\n\r\n";
             my $body="p34 actual origin\0\xff";my $response="HTTP/1.1 200 OK\r\nContent-Length: ".length($body)."\r\nConnection: close\r\n\r\n".$body;
@@ -186,7 +197,18 @@ sub scenario{
     close $proxy->{out};close $wire_out if $version;close $hop if !$version;close $origin;
     $res->{fd_after}=$after;$res->{fd_expected}=$fds;push @results,$res;
 }
-if(defined $policy_mode){
+if(defined($policy_mode)&&$policy_mode eq '--http-outbound'){
+    scenario("http-numeric4",0,$doc[0],$doc[1],"success","numeric",1);
+    scenario("http-numeric6",0,$doc[2],$doc[3],"success","numeric",1);
+    scenario("http-cname4",0,$doc[0],$doc[1],"success","dns",1);
+    scenario("http-tls12",2,$doc[0],$doc[1],"success","dns",1);
+    scenario("http-tls13",3,$doc[2],$doc[3],"success","dns",1);
+    scenario("http-wrong-password",0,$doc[0],$doc[1],"wrong-password","numeric",1);
+    scenario("http-tls-wrong-password",3,$doc[2],$doc[3],"wrong-password","numeric",1);
+    scenario("http-wrong-ca",3,$doc[0],$doc[1],"wrong-ca","numeric",1);
+    scenario("http-wrong-name",2,$doc[0],$doc[1],"wrong-name","numeric",1);
+    scenario("http-wrong-answer6",0,$doc[2],$doc[3],"wrong-answer","dns",1);
+}elsif(defined $policy_mode){
     scenario("policy-numeric4",0,$doc[0],$doc[1],"success","numeric");
     scenario("policy-numeric6",0,$doc[2],$doc[3],"success","numeric");
     scenario("policy-cname4",0,$doc[0],$doc[1],"success","dns");

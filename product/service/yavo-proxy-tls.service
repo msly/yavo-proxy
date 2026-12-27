@@ -1,0 +1,16 @@
+[Unit]
+Description=Yavo explicit local proxy (TLS-capable)
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.config/yavo-proxy
+ExecStartPre=%h/.yavo-proxy/current/bin/yavo-proxy-tls --check-config %h/.config/yavo-proxy/yavo-proxy-tls.json
+ExecStart=%h/.yavo-proxy/current/bin/yavo-proxy-tls --config %h/.config/yavo-proxy/yavo-proxy-tls.json --graceful-stop
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=true
+TimeoutStopSec=3700s
+
+[Install]
+WantedBy=default.target

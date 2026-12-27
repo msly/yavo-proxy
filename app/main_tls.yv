@@ -18,7 +18,8 @@ use ip6
 
 struct SecureTunnel {
     tube: Tube
-    bound: Target
+    bound: ?Target = none
+    early: Vec[byte] = []
 }
 
 fn secureConnect(encoded: []byte, routing: RoutePlan, index: int, dnsIndex: int, end: int) -> SecureTunnel ! tcp.Error {
@@ -42,8 +43,12 @@ fn openSecure(encoded: []byte, routing: RoutePlan, target: Target, end: int) -> 
     if endpoint.port != hop || route.targetIndexOf(routing.targets, endpoint) != 0 { return err(.InvalidArgument) }
     if endpoint.ip == 0 && (!routing.ipv6 || !ip6.valid(route.address6(endpoint))) { return err(.InvalidArgument) }
     var tube = try tls_transport.openAt(encoded, endpoint, end)
+    if spec.httpConnect {
+        let early = try tls_transport.connectHttp(&tube, target, routing, end)
+        return SecureTunnel{tube: tube, early: early}
+    }
     let bound = try tls_transport.connectSocks(&tube, target, routing, end)
-    return SecureTunnel{tube: tube, bound: bound}
+    return SecureTunnel{tube: tube, bound: some(bound)}
 }
 
 struct TlsHandler: StreamHandler + HttpPolicy + SocksPolicy {
@@ -93,13 +98,24 @@ fn finishHttp(client: Stream, tunnel: sink SecureTunnel, early: []byte, budget: 
         return
     }
     session.textReply(client, "HTTP/1.1 200 Connection Established\r\n\r\n", ms) catch _ { return }
+    if owned.early.len() > 0 {
+        let remaining = relay.remaining(end) catch _ { return }
+        net.write(client, owned.early, remaining) catch _ { return }
+    }
     if early.len() > 0 { tls_transport.write(&owned.tube, early, end) catch _ { return } }
     let _ = tls_transport.exchange(&owned.tube, client, budget)
 }
 
 fn finishSocks(client: Stream, tunnel: sink SecureTunnel, allow6: bool, budget: Budget) {
     var owned = tunnel
-    let response = socks5.boundReplyTarget(owned.bound, allow6) catch _ {
+    var bound = Target{}
+    if let reported = owned.bound {
+        bound = reported
+    } else {
+        socks5.fail(client, 7)
+        return
+    }
+    let response = socks5.boundReplyTarget(bound, allow6) catch _ {
         socks5.fail(client, 1)
         return
     }
@@ -153,6 +169,10 @@ struct MixedPolicy: HttpPolicy + SocksPolicy {
             return
         }
         let target = selected
+        if route.targetHttp(routing, target) {
+            socks5.fail(client, 7)
+            return
+        }
         if !route.targetTls(routing, target) {
             socks5.servePlainResolved(client, routing, selected, budget)
             return

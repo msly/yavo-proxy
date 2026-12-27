@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "protocol": "http",
+  "listenPort": 1080,
+  "timeoutMs": 15000,
+  "httpForward": true,
+  "targets": [
+    "198.51.100.20:443",
+    "198.51.100.21:80"
+  ],
+  "routes": {
+    "198.51.100.20:443": "authorized-http",
+    "198.51.100.21:80": "authorized-http"
+  },
+  "outbounds": [
+    {
+      "name": "authorized-http",
+      "type": "http",
+      "ip": "192.0.2.10",
+      "port": 3128,
+      "remote": true
+    }
+  ]
+}

@@ -102,11 +102,17 @@ def main(a):
     (a.work/"target-policy.stderr").write_bytes(policy.stderr)
     require(policy.returncode==0,"extracted target policy TLS suite failed")
     policy_gate=import_module("verify-target-policy").verify(binary,json.loads(policy.stdout),True)
+    http=subprocess.run([sys.executable,"-B",ROOT/"tests/http_outbound_loopback.py",binary,"--tls"],
+                        cwd=root,env=env,capture_output=True,timeout=180)
+    (a.work/"http-outbound.stdout").write_bytes(http.stdout)
+    (a.work/"http-outbound.stderr").write_bytes(http.stderr)
+    require(http.returncode==0,"extracted HTTP outbound TLS suite failed")
+    http_gate=import_module("verify-http-outbound").verify(binary,json.loads(http.stdout),True)
     result={"status":"passed","archive_sha256":archive_hash,"binary_sha256":build["binary_sha256"],
             "checks":sum(len(v) for v in actual_cases.values()),
             "suites":{k:len(v) for k,v in actual_cases.items()},
             "case_inventory_sha256":tls_gate.case_hash(actual_cases),
-            "remote_upstream_smoke":remote_gate,"target_policy_smoke":policy_gate,
+            "remote_upstream_smoke":remote_gate,"target_policy_smoke":policy_gate,"http_outbound_smoke":http_gate,
             "scope":"same Linux host, fresh extraction, empty HOME, only curl/openssl on PATH; not a container or another OS"}
     print(json.dumps(result,sort_keys=True))
 

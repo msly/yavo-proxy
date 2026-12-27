@@ -84,3 +84,10 @@ done
 ## 产物和许可
 
 `tools/package-tls-local.py` 仅包入同一真实通过的二进制（不重新构建）、实际 build 回执和完整33+33 TEST-RECEIPT 聚合（八个原始 suite 回执哈希、独立信号资源32轮/版回执哈希和两产物身份）、SBOM（直接依赖与输入归档的范围记录，不是逐链接对象的法律结论）、原 Yavo Apache-2.0 LICENSE、外部库实际版权文件及其引用的共同许可文本、此指南和示例。输入库为静态归档，不打包其原始文件；动态系统 glibc/loader 另需。查看产物内 SHA256SUMS 与外部归档 SHA256，并按实际构建记录查看 GLIBC 符号版本，不将最高符号版本写成已实测最低系统要求。独立代理代码库尚无明确许可；此包仅供仓库所有者验证，不选择新许可或授权公共再分发。上游组件许可摘要不代表逐文件法律审查。
+
+
+The typed v2 HTTP CONNECT upstream reuses the same verified OpenSSL
+transport. Only HTTP CONNECT ingress uses the TLS HTTP hop; ordinary
+non-CONNECT forwarding, SOCKS BND synthesis, and TUN-to-HTTP are not
+supported. Actual static Linux portable TLS plus native private-network
+verification are independent gates. Windows/macOS TLS is not claimed.

@@ -27,7 +27,7 @@ gate = import_module("verify-receipts")
 ROOT = Path(__file__).resolve().parents[1]
 
 FILES = {"yavo-proxy", "README.md", "REFERENCE.md", "LICENSE-YAVO.txt",
-         "LICENSE-NOTICE.txt", "config-v1.json", "config-v2.json", "config-inbounds.json", "config-outbounds.json", "config-target-policy.json", "toolchain.lock",
+         "LICENSE-NOTICE.txt", "config-v1.json", "config-v2.json", "config-inbounds.json", "config-outbounds.json", "config-target-policy.json", "config-http-outbounds.json", "toolchain.lock",
          "BUILD-INFO.json", "SHA256SUMS"}
 OPTIONAL = {"NOTICE-YAVO.txt"}
 BODY1 = b"package origin one\0\xff\n"
@@ -418,6 +418,16 @@ def smoke(found, info, temp, evidence=None):
         require(policy_gate == info["target_policy"], "exact release policy gate differs after extraction")
         sample = subprocess.run([str(exe),"--check-config","config-target-policy.json"],cwd=extract,env=env,capture_output=True,timeout=10)
         require((sample.returncode,sample.stdout,sample.stderr)==(0,b"config=ok\n",b""),"policy example fails offline validation")
+        http_path = remote_path.parent / "http_outbound_loopback.stdout"
+        http = subprocess.run([sys.executable,"-B",str(ROOT/"tests/http_outbound_loopback.py"),str(exe)],
+                              cwd=extract,env=env,capture_output=True,timeout=180)
+        http_path.write_bytes(http.stdout)
+        (http_path.parent/"http_outbound_loopback.stderr").write_bytes(http.stderr)
+        require(http.returncode==0,"extracted HTTP outbound test failed")
+        http_gate=import_module("verify-http-outbound").verify(exe,json.loads(http.stdout),False)
+        require(http_gate==info["http_outbound"],"extracted HTTP outbound gate differs")
+        sample=subprocess.run([str(exe),"--check-config","config-http-outbounds.json"],cwd=extract,env=env,capture_output=True,timeout=10)
+        require((sample.returncode,sample.stdout,sample.stderr)==(0,b"config=ok\n",b""),"HTTP outbound example offline validation failed")
         require(sha(exe.read_bytes()) == info["binary_sha256"], "extracted binary changed during test")
         return {"status": "passed", "binary_sha256": info["binary_sha256"], "mode": "0755",
                 "isolation": "fresh extraction; empty HOME; allowlisted child env/PATH; same Linux host, NOT container/chroot",
@@ -425,7 +435,7 @@ def smoke(found, info, temp, evidence=None):
                 "no_compiler_on_child_path": True, "source_files_in_archive": False,
                 "runtime_glibc": os.confstr("CS_GNU_LIBC_VERSION"), "elf_needed": elf_needed, "checks": result,
                 "named_sample_checks": sample_checks, "multi_outbound_sample_checks": multi_checks,
-                "remote_upstream_smoke": remote_gate, "target_policy_smoke":policy_gate,
+                "remote_upstream_smoke": remote_gate, "target_policy_smoke":policy_gate, "http_outbound_smoke":http_gate,
                 "integration_smoke": {"profiles": additions, "checks": extracted_count,
                     "case_inventory_sha256": gate.inventory_sha256(extracted_cases)}}
     finally:

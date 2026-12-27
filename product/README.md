@@ -147,3 +147,45 @@ not an independent code-signing claim.
 按配置使用普通入口，或含TLS-SOCKS5时使用安装的 `yavo-proxy-tls --config FILE`。
 仅本机监听，不修改宿主网络；动态TCP政策不会被TUN manager用于安装宽泛路由，
 旧TUN入口明确拒绝它。没有全量协议或真实公网部署声明。
+
+
+## Ordinary proxy / optional user service
+
+The default installation provides `~/.yavo-proxy/current/bin` and the
+sample configs under `~/.yavo-proxy/current/package/ordinary` (not
+`current/ordinary`). Example offline preflight, with no listener or DNS:
+
+    APP="$HOME/.yavo-proxy/current/bin"
+    CFG="$HOME/.config/yavo-proxy"
+    umask 077
+    mkdir -p "$CFG"
+    (set -C; cat "$HOME/.yavo-proxy/current/package/ordinary/config-http-outbounds.json" > "$CFG/yavo-proxy.json")
+    "$APP/yavo-proxy" --check-config "$CFG/yavo-proxy.json"
+
+Replace documentation endpoints with explicitly authorized real endpoints
+before running. For TLS, create a separate private yavo-proxy-tls.json
+and put the trusted CA in CFG; use a relative CA path. From that directory
+run the absolute installed TLS binary with --check-config first. CA paths
+are relative to the process cwd, not the JSON location; absolute or
+link-escaping CA paths are rejected. The installer never changes PATH.
+
+Optional systemd **user** service templates are in
+current/package/service/. They assume the default prefix, private config
+directory and exact filenames above. Inspect and adjust for any other
+prefix. To use the ordinary service, after offline validation and actual
+operator configuration, explicitly copy the template into the user's
+systemd directory, daemon-reload, and start it:
+
+    mkdir -p "$HOME/.config/systemd/user"
+    (set -C; cat "$HOME/.yavo-proxy/current/package/service/yavo-proxy.service" > "$HOME/.config/systemd/user/yavo-proxy.service")
+    systemctl --user daemon-reload
+    systemctl --user start yavo-proxy.service
+    systemctl --user status yavo-proxy.service
+    # Explicit stop:
+    systemctl --user stop yavo-proxy.service
+
+TLS uses the separate yavo-proxy-tls.service template with
+--graceful-stop and bounded 3700s systemd stop allowance. Do not start both
+with conflicting listeners. User service availability depends on the
+host; the installer does not enable or start them, does not grant
+privileges or persist sessions, and does not install host routes.

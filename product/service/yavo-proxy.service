@@ -1,0 +1,16 @@
+[Unit]
+Description=Yavo explicit local proxy (ordinary)
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.config/yavo-proxy
+ExecStartPre=%h/.yavo-proxy/current/bin/yavo-proxy --check-config %h/.config/yavo-proxy/yavo-proxy.json
+ExecStart=%h/.yavo-proxy/current/bin/yavo-proxy --config %h/.config/yavo-proxy/yavo-proxy.json
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=true
+TimeoutStopSec=15s
+
+[Install]
+WantedBy=default.target

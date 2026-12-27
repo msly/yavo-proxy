@@ -101,6 +101,8 @@ def build(a):
     from importlib import import_module
     new_gate = import_module("verify-target-policy").verify(a.binary,json.loads((a.evidence/"release-target-policy.json").read_text()),False)
     require(new_gate == json.loads((a.evidence/"release-target-policy-gate.json").read_text()),"target policy gate mismatch")
+    http_gate = import_module("verify-http-outbound").verify(a.binary,json.loads((a.evidence/"release-http-outbound.json").read_text()),False)
+    require(http_gate == json.loads((a.evidence/"release-http-outbound-gate.json").read_text()),"HTTP outbound gate mismatch")
     recipe_commit = git(ROOT, "rev-parse", "HEAD")
     manifest = {
         "schema": 1, "kind": "tested candidate, not a formal release",
@@ -115,7 +117,7 @@ def build(a):
         "highest_observed_glibc_symbol": versions[-1],
         "packaging_host_glibc": os.confstr("CS_GNU_LIBC_VERSION"),
         "minimum_distribution_tested": False, "tests": result,
-        "portable_release_build": portable, "target_policy": new_gate,
+        "portable_release_build": portable, "target_policy": new_gate, "http_outbound": http_gate,
         "license_note": "Yavo Apache-2.0 license retained; proxy independent license not specified.",
     }
     files = {
@@ -129,6 +131,7 @@ def build(a):
         "config-inbounds.json": (read_file(ROOT / "configs/inbounds.json"), 0o644),
         "config-outbounds.json": (read_file(ROOT / "configs/outbounds.json"), 0o644),
         "config-target-policy.json": (read_file(ROOT / "configs/target-policy.json"), 0o644),
+        "config-http-outbounds.json": (read_file(ROOT / "configs/http-outbounds.json"), 0o644),
         "toolchain.lock": (lock, 0o644),
         "BUILD-INFO.json": ((json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode(), 0o644),
     }

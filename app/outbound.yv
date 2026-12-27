@@ -3,12 +3,14 @@ use route
 use relay
 use dns
 use ip6
+use protocol
 
 pub struct Tunnel {
     peer: Stream
     // Zero port means direct: query peer.localEndpoint. A chained success
     // carries the trusted upstream's validated numeric BND identity.
     bound: ?Target = none
+    early: Vec[byte] = []
 }
 
 fn handshake(peer: Stream, destination: Target, hop: Upstream, end: int, multi: bool, allow6: bool) -> Target ! tcp.Error {
@@ -31,6 +33,69 @@ fn handshake(peer: Stream, destination: Target, hop: Upstream, end: int, multi: 
     let size = try boundSize(header, allow6)
     let address = try relay.readExact(peer, size, end)
     return decodeBound(header, address, multi, allow6)
+}
+
+// Only the immutable already authorized numeric identity is sent.
+// An HTTP proxy sees no original domain that it could resolve differently.
+pub fn httpConnectPacket(destination: Target, hop: Upstream, allow6: bool) -> Vec[byte] ! tcp.Error {
+    if !hop.httpConnect || destination.port < 1 || destination.port > 65535 { return err(.InvalidArgument) }
+    if destination.ip == 0 {
+        if !allow6 || !ip6.valid(route.address6(destination)) { return err(.InvalidArgument) }
+    } else if !route.validIp(destination.ip) { return err(.InvalidArgument) }
+    let authority = route.targetKey(destination)
+    let prefix = format("CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n")
+    var packet: Vec[byte] = []
+    packet.reserve(prefix.len() + 722)
+    for i in 0..prefix.len() { packet.push(prefix[i]) }
+    if route.upstreamMethod(hop) == 2 {
+        let token = route.upstreamBasic(hop)
+        if token.len() == 0 || token.len() > 684 { return err(.InvalidArgument) }
+        let field = "Proxy-Authorization: Basic "
+        for i in 0..field.len() { packet.push(field[i]) }
+        for b in token { packet.push(b) }
+        packet.push(13)
+        packet.push(10)
+    }
+    packet.push(13)
+    packet.push(10)
+    return packet
+}
+
+// Identical bounded header framing for the clear and TLS transport.
+// Return the consumed bytes in this read; zero means more input needed.
+pub fn appendConnectHead(head: inout Vec[byte], chunk: []byte) -> int ! tcp.Error {
+    for i in 0..chunk.len() {
+        head.push(chunk[i])
+        let k = head.len()
+        if k >= 4 && head[k - 4] == 13 && head[k - 3] == 10 && head[k - 2] == 13 && head[k - 1] == 10 {
+            return i + 1
+        }
+        if k >= protocol.responseHeadLimit() { return err(.InvalidArgument) }
+    }
+    return 0
+}
+
+pub fn finishConnectHead(head: sink Vec[byte], tail: []byte) -> Vec[byte] ! tcp.Error {
+    let text = String.fromUtf8(head) catch _ { return err(.InvalidArgument) }
+    if !protocol.connectResponseHead(text) { return err(.InvalidArgument) }
+    var early: Vec[byte] = []
+    early.reserve(tail.len())
+    for b in tail { early.push(b) }
+    return early
+}
+
+fn handshakeHttp(peer: Stream, destination: Target, hop: Upstream, end: int, allow6: bool) -> Vec[byte] ! tcp.Error {
+    let packet = try httpConnectPacket(destination, hop, allow6)
+    try net.write(peer, packet, try relay.remaining(end))
+    var head: Vec[byte] = []
+    var part: Vec[byte] = []
+    part.reserve(1024)
+    loop {
+        let n = try net.readInto(peer, &part, 1024, try relay.remaining(end))
+        if n == 0 { return err(.Closed) }
+        let consumed = try appendConnectHead(&head, part)
+        if consumed != 0 { return finishConnectHead(take(&head), part[consumed..n]) }
+    }
 }
 
 pub fn connectPacket(destination: Target, allow6: bool) -> Vec[byte] ! tcp.Error {
@@ -166,6 +231,10 @@ pub fn connectResolved(routing: RoutePlan, target: Target, end: int) -> Tunnel !
         if !routing.ipv6 || !ip6.valid(route.address6(endpoint)) { return err(.InvalidArgument) }
     } else if !route.validIp(endpoint.ip) { return err(.InvalidArgument) }
     let peer = try net.connect(Endpoint{ip: route.addressText(endpoint), port: hop}, try relay.remaining(end))
+    if spec.httpConnect {
+        let early = try handshakeHttp(peer, target, *spec, end, routing.ipv6)
+        return Tunnel{peer: peer, early: early}
+    }
     let bound = try handshake(peer, target, *spec, end, routing.multiAddress, routing.ipv6)
     return Tunnel{peer: peer, bound: bound}
 }

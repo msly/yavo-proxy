@@ -1,4 +1,5 @@
 use ip6
+use std/base64
 
 // The allowed list belongs to the operator. Return the actual member of
 // that list, never an arbitrary port assembled directly into a dial target.
@@ -253,6 +254,7 @@ pub struct Upstream {
     tlsCa: String = ""
     endpoint: ?Target = none
     login: ?UpstreamLogin = none
+    httpConnect: bool = false
 }
 
 pub fn upstreamLogin(username: sink String, secret: sink String) -> UpstreamLogin {
@@ -279,6 +281,36 @@ pub fn upstreamLoginPacket(hop: Upstream) -> Vec[byte] {
         return out
     }
     return []
+}
+
+// RFC7617 standard padded Base64 of the already checked private
+// UTF-8 credentials. The returned token is only for the selected HTTP hop.
+pub fn upstreamBasic(hop: Upstream) -> Vec[byte] {
+    var encoded: Vec[byte] = []
+    if let login = hop.login {
+        let n = login.username.len()
+        let m = login.secret.len()
+        if n < 1 || n > 255 || m < 1 || m > 255 { return encoded }
+        var raw: Vec[byte] = []
+        raw.reserve(n + m + 1)
+        for i in 0..n { raw.push(login.username[i]) }
+        raw.push(':')
+        for i in 0..m { raw.push(login.secret[i]) }
+        var encoder = Encoder{}
+        base64.encodeChunk(&encoder, raw, &encoded)
+        base64.finishEncode(&encoder, &encoded)
+    }
+    return encoded
+}
+
+pub fn hasHttp(plan: RoutePlan) -> bool {
+    for i in 0..plan.upstreams.len() { if plan.upstreams[i].httpConnect { return true } }
+    return false
+}
+
+pub fn targetHttp(plan: RoutePlan, target: Target) -> bool {
+    if target.upstreamIndex < 1 || target.upstreamIndex > plan.upstreams.len() { return false }
+    return plan.upstreams[target.upstreamIndex - 1].httpConnect
 }
 
 // A default/legacy upstream stays loopback. An explicit endpoint is

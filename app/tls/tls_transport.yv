@@ -197,6 +197,24 @@ pub fn readExact(t: inout Tube, need: int, end: int) -> Vec[byte] ! tcp.Error {
     return dst
 }
 
+// Same numeric CONNECT request and header parser as clear HTTP. TLS can
+// coalesce CONNECT response and application bytes; preserve that suffix.
+pub fn connectHttp(t: inout Tube, target: Target, routing: RoutePlan, end: int) -> Vec[byte] ! tcp.Error {
+    if target.upstreamIndex < 1 || target.upstreamIndex > routing.upstreams.len() { return err(.InvalidArgument) }
+    let hop: &Upstream = &routing.upstreams[target.upstreamIndex - 1]
+    let packet = try outbound.httpConnectPacket(target, *hop, routing.ipv6)
+    try write(&t, packet, end)
+    var head: Vec[byte] = []
+    var part: Vec[byte] = []
+    part.reserve(1024)
+    loop {
+        let n = try read(&t, &part, 1024, end, 0)
+        if n <= 0 { return err(.Closed) }
+        let consumed = try outbound.appendConnectHead(&head, part)
+        if consumed != 0 { return outbound.finishConnectHead(take(&head), part[consumed..n]) }
+    }
+}
+
 pub fn connectSocks(t: inout Tube, target: Target, routing: RoutePlan, end: int) -> Target ! tcp.Error {
     if target.upstreamIndex < 1 || target.upstreamIndex > routing.upstreams.len() { return err(.InvalidArgument) }
     let hop: &Upstream = &routing.upstreams[target.upstreamIndex - 1]

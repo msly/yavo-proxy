@@ -6,6 +6,10 @@ use route
 use auth
 
 pub fn allowed(settings: Config, udp: bool, report: bool) -> bool {
+    if route.hasHttp(settings.routing) {
+        eprintln("TUN ingress does not support HTTP CONNECT outbounds")
+        return false
+    }
     if settings.routing.policies.len() != 0 {
         eprintln("TUN ingress requires exact numeric target routes, not targetPolicy")
         return false

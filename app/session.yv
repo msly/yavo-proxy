@@ -135,6 +135,12 @@ pub fn servePlainResolved(client: Stream, routing: RoutePlan, selected: Target, 
         return
     }
     if decision.forward {
+        // An HTTP origin cannot reply before our one reconstructed request.
+        // Never discard unexpected tunnel bytes and reinterpret later data.
+        if tunnel.early.len() != 0 {
+            reject(client, 502, forwardEnabled)
+            return
+        }
         let code = forwardHttp(client, tunnel.peer, decision, end)
         if code != 0 { reject(client, code, forwardEnabled) }
         return
@@ -144,6 +150,10 @@ pub fn servePlainResolved(client: Stream, routing: RoutePlan, selected: Target, 
         return
     }
     textReply(client, "HTTP/1.1 200 Connection Established\r\n\r\n", replyMs) catch _ { return }
+    if tunnel.early.len() > 0 {
+        let ms = relay.remaining(end) catch _ { return }
+        net.write(client, tunnel.early, ms) catch _ { return }
+    }
     if early.len() > 0 {
         let writeMs = relay.remaining(end) catch _ { return }
         net.write(tunnel.peer, early, writeMs) catch _ { return }
