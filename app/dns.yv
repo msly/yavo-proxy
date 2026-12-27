@@ -1,5 +1,5 @@
 // Deliberately narrow DNS over TCP (RFC 1035 §4.1, §4.2.2).
-// One explicitly selected trusted local server, one IN/A or explicitly
+// One explicitly selected trusted numeric server, one IN/A or explicitly
 // authorized IN/AAAA question, one
 // response frame. TCP pins the peer and avoids pretending a predictable UDP
 // transaction ID is a security boundary. Not a general resolver or DNSSEC.
@@ -135,10 +135,15 @@ pub fn confirmed(q: []byte, response: []byte) -> bool {
     return selectAddress(q, response, allowed) != 0
 }
 
-fn exchange(req: []byte, resolverPort: int, end: int, limit: int) -> Vec[byte] ! tcp.Error {
-    let resolver = try net.connect(Endpoint{ip: "127.0.0.1".toString(), port: resolverPort}, try relay.remaining(end))
+fn exchange(req: []byte, server: Target, end: int, limit: int) -> Vec[byte] ! tcp.Error {
+    if server.port < 1 || server.port > 65535 { return err(.InvalidArgument) }
+    if server.ip == 0 {
+        if !ip6.valid(route.address6(server)) { return err(.InvalidArgument) }
+    } else if !route.validIp(server.ip) { return err(.InvalidArgument) }
+    let endpoint = Endpoint{ip: route.addressText(server), port: server.port}
+    let resolver = try net.connect(endpoint, try relay.remaining(end))
     let peer = try net.peerEndpoint(resolver)
-    if peer.ip != "127.0.0.1" || peer.port != resolverPort { return err(.InvalidArgument) }
+    if peer.ip != endpoint.ip || peer.port != endpoint.port { return err(.InvalidArgument) }
     var frame: Vec[byte] = [byte(req.len() / 256), byte(req.len() % 256)]
     for b in req { frame.push(b) }
     try net.write(resolver, frame, try relay.remaining(end))
@@ -151,8 +156,8 @@ fn exchange(req: []byte, resolverPort: int, end: int, limit: int) -> Vec[byte] !
 // One absolute deadline capped by both the resolver's configured budget and
 // the original connection handshake. Short reads never renew either budget.
 // The owned stream drops on every return, before the caller dials the target.
-pub fn resolveTargets(host: str, allowed: []Target, family6: bool, resolverPort: int, timeoutMs: int, handshakeEnd: int) -> int ! tcp.Error {
-    if resolverPort < 1 || resolverPort > 65535 || timeoutMs < 1 || timeoutMs > 60000 {
+pub fn resolveTargetsAt(host: str, allowed: []Target, family6: bool, server: Target, timeoutMs: int, handshakeEnd: int) -> int ! tcp.Error {
+    if server.port < 1 || server.port > 65535 || timeoutMs < 1 || timeoutMs > 60000 {
         return err(.InvalidArgument)
     }
     let localEnd = tcp.nowMs() + timeoutMs
@@ -161,13 +166,18 @@ pub fn resolveTargets(host: str, allowed: []Target, family6: bool, resolverPort:
     var kind = 1
     if family6 { kind = 28 }
     let req = try queryType(host, kind)
-    let reply = try exchange(req, resolverPort, end, 512)
+    let reply = try exchange(req, server, end, 512)
     let selected = selectTarget(req, reply, allowed, family6)
     if selected == 0 { return err(.InvalidArgument) }
     let _ = try relay.remaining(end)
     return selected
 }
 
+
+// Existing loopback helpers retain their signature and behavior.
+pub fn resolveTargets(host: str, allowed: []Target, family6: bool, resolverPort: int, timeoutMs: int, handshakeEnd: int) -> int ! tcp.Error {
+    return resolveTargetsAt(host, allowed, family6, Target{ip: route.loopbackIp(), port: resolverPort}, timeoutMs, handshakeEnd)
+}
 
 // Existing A-only network helper retains its signature and selected-IP result.
 pub fn resolveAllowed(host: str, allowed: []int, resolverPort: int, timeoutMs: int, handshakeEnd: int) -> int ! tcp.Error {
@@ -333,7 +343,7 @@ pub fn resolvePolicy(host: str, port: int, plan: RoutePlan, rule: PolicyRule, ha
     var kind = 1
     if rule.answers[0].kind == 6 { kind = 28 }
     let req = try queryType(host, kind)
-    let response = try exchange(req, plan.dnsPort, end, 4096)
+    let response = try exchange(req, route.dnsEndpoint(plan), end, 4096)
     let selected = policyResponse(req, response, plan, rule, host, port) ?? return err(.InvalidArgument)
     let _ = try relay.remaining(end)
     return selected

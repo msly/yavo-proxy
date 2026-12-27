@@ -2,7 +2,7 @@ name: Proxy Linux CI
 
 on:
   push:
-    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p25-portable-staging, proxy-p28-udp-external-staging, proxy-p29-product-staging, proxy-p31-linux-combined-staging, proxy-p34-remote-auth-staging, proxy-p35-target-policy-staging, proxy-p36-http-outbound-staging]
+    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p25-portable-staging, proxy-p28-udp-external-staging, proxy-p29-product-staging, proxy-p31-linux-combined-staging, proxy-p34-remote-auth-staging, proxy-p35-target-policy-staging, proxy-p36-http-outbound-staging, proxy-p37-resolver-endpoint-staging]
   pull_request:
     branches: [main]
 
@@ -177,6 +177,23 @@ jobs:
             if [[ "$profile" == release ]]; then binary=out/yavo-proxy-release; fi
             python3 -B tests/http_outbound_loopback.py "$binary" | tee "$E/$profile-http-outbound.json"
             python3 -B tools/verify-http-outbound.py "$binary" "$E/$profile-http-outbound.json" | tee "$E/$profile-http-outbound-gate.json"
+          done
+      - name: Explicit numeric resolver endpoints (Debug and Release)
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/proxy-evidence"
+          perl -c tests/resolver_endpoint_native.pl
+          set +e
+          perl tests/resolver_endpoint_native.pl "$(readlink /proc/self/ns/net)" "$(readlink /proc/self/ns/user)" "$PWD/out/yavo-proxy-release" "$PWD/out/yavo-proxy-release" > "$E/p37-witness-guard.stdout" 2> "$E/p37-witness-guard.stderr"
+          guard=$?
+          set -e
+          test "$guard" != 0 && test ! -s "$E/p37-witness-guard.stdout"
+          grep -Fq 'refuse outer namespace' "$E/p37-witness-guard.stderr"
+          for profile in debug release; do
+            binary=out/yavo-proxy
+            if [[ "$profile" == release ]]; then binary=out/yavo-proxy-release; fi
+            python3 -B tests/resolver_endpoint_loopback.py "$binary" | tee "$E/$profile-resolver-endpoint.json"
+            python3 -B tools/verify-resolver-endpoint.py "$binary" "$E/$profile-resolver-endpoint.json" | tee "$E/$profile-resolver-endpoint-gate.json"
           done
       - name: Optional independent Linux documentation-address namespace capability
         run: |

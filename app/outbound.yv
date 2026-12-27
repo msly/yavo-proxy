@@ -148,6 +148,7 @@ pub fn resolve(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> int !
     let a: &HostAlias = &routing.hostAliases[dnsIndex - 1]
     if !a.dns || a.targetIndex != index ||
         route.targetIndex(routing.targets, route.loopbackIp(), routing.dnsPort) != 0 ||
+        route.targetIndexOf(routing.targets, route.dnsEndpoint(routing)) != 0 ||
         route.hasUpstreamPort(routing, routing.dnsPort) { return err(.InvalidArgument) }
     let port = routing.targets[index - 1].port
     let family6 = routing.targets[index - 1].ip == 0
@@ -168,7 +169,7 @@ pub fn resolve(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> int !
     // After the entire answer set is validated, choose the first observed
     // exact numeric family/address identity once, from this authority's
     // actual configured target set. No second query or alternate route.
-    let member = try dns.resolveTargets(a.host, group, family6, routing.dnsPort, routing.dnsTimeoutMs, end)
+    let member = try dns.resolveTargetsAt(a.host, group, family6, route.dnsEndpoint(routing), routing.dnsTimeoutMs, end)
     if member < 1 || member > group.len() { return err(.InvalidArgument) }
     let selected = route.targetIndexOf(routing.targets, group[member - 1])
     if selected == 0 { return err(.InvalidArgument) }

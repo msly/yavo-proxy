@@ -15,7 +15,7 @@ use Time::HiRes qw(time sleep);
 use Cwd qw(abs_path);
 use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC);
 my ($host_net,$host_user,$ordinary,$tls,$policy_mode)=@ARGV;
-die "arguments\n" unless (@ARGV==4 || (@ARGV==5 && ($policy_mode eq '--target-policy'||$policy_mode eq '--http-outbound'))) && $ordinary=~m{^/} && $tls=~m{^/}
+die "arguments\n" unless (@ARGV==4 || (@ARGV==5 && ($policy_mode eq '--target-policy'||$policy_mode eq '--http-outbound'||$policy_mode eq '--resolver-endpoint'))) && $ordinary=~m{^/} && $tls=~m{^/}
     && -f $ordinary && -x $ordinary && !-l $ordinary && -f $tls && -x $tls && !-l $tls;
 my $here=readlink('/proc/self/ns/net');my $user=readlink('/proc/self/ns/user');
 my $parent=readlink('/proc/'.getppid().'/ns/net');
@@ -79,7 +79,7 @@ my $name='p34-fixture-user';my $secret='p34-fixture-secret';
 my $auth_packet=pack('CC',1,length $name).$name.pack('C',length $secret).$secret;
 my @results;
 sub scenario{
-    my($label,$version,$hop_ip,$target_ip,$action,$policy_kind,$http_mode)=@_;
+    my($label,$version,$hop_ip,$target_ip,$action,$policy_kind,$http_mode,$resolver_ip)=@_;
     my $origin=listener($target_ip);
     my $target_port=$origin->sockport;my $target=authority($target_ip,$target_port);
     my $hop=listener($hop_ip);my $hop_port=$hop->sockport;
@@ -95,7 +95,7 @@ sub scenario{
     my $config={version=>2,protocol=>'http',listenPort=>0,timeoutMs=>6000,ipv6=>JSON::PP::true,
        targets=>[$target],routes=>{$target=>'chosen'},socks5Upstreams=>[$entry]};
     if($http_mode){$entry->{type}='http';$config->{outbounds}=delete $config->{socks5Upstreams}}
-    my $resolver;my $front_target=$target;
+    my ($resolver,$dns_decoy);my $front_target=$target;
     if(defined $policy_kind){
         delete $config->{targets};delete $config->{routes};
         my $cidr=$target_ip.(index($target_ip,':')>=0?'/128':'/32');
@@ -103,9 +103,14 @@ sub scenario{
         if($policy_kind eq 'numeric'){$rule->{cidr}=$cidr}
         else{
             $rule->{domainSuffix}='apps.p35.test';$rule->{answerCidrs}=[$cidr];
-            for(1..8){$resolver=listener('127.0.0.1');last if $resolver->sockport!=$hop_port;close $resolver;undef $resolver}
+            for(1..8){$resolver=listener($resolver_ip//'127.0.0.1');last if $resolver->sockport!=$hop_port && (!defined($resolver_ip)||$resolver->sockport!=$target_port);close $resolver;undef $resolver}
             must(defined($resolver),"distinct private resolver port");
-            $config->{dnsResolver}={ip=>'127.0.0.1',port=>0+$resolver->sockport,timeoutMs=>1000};
+            $config->{dnsResolver}={ip=>($resolver_ip//'127.0.0.1'),port=>0+$resolver->sockport,timeoutMs=>1000};
+            if(defined $resolver_ip){
+                $config->{dnsResolver}{remote}=JSON::PP::true;
+                $dns_decoy=IO::Socket::IP->new(LocalHost=>'127.0.0.1',LocalPort=>$resolver->sockport,Listen=>8,Type=>SOCK_STREAM);
+                must($dns_decoy,"same-port local DNS fallback sentinel");cloexec($dns_decoy);
+            }
             $front_target="www.apps.p35.test:$target_port";
         }
         $config->{targetPolicy}=[$rule];
@@ -121,6 +126,7 @@ sub scenario{
     tx($front,"CONNECT $front_target HTTP/1.1\r\nHost: $front_target\r\n\r\n");
     if(defined $resolver){
         ready($resolver,'r');my $dns=$resolver->accept;must($dns,"actual DNS accept");cloexec($dns);
+        if(defined $resolver_ip){must($dns->sockhost eq $resolver_ip && $dns->sockport==$resolver->sockport,"actual explicit remote resolver identity")}
         my $length=unpack('n',exact($dns,2));must($length>=18&&$length<=271,"bounded DNS request");
         my $q=exact($dns,$length);my $six=index($target_ip,':')>=0;my $kind=$six?28:1;
         my $qname=pack('C',3).'www'.pack('C',4).'apps'.pack('C',3).'p35'.pack('C',4).'test'."\0";
@@ -132,18 +138,21 @@ sub scenario{
         my $r=substr($q,0,2).pack('n5',0x8180,1,2,0,0).substr($q,12).$rr1.$rr2;
         tx($dns,pack('n',length($r)).$r);ready($dns,'r');my $n=sysread($dns,my $x,1);
         must(defined($n)&&$n==0,"DNS closed before dialing");close $dns;close $resolver;
+        if(defined $dns_decoy){must(!IO::Select->new($dns_decoy)->can_read(.15),"unexpected implicit local DNS fallback");close $dns_decoy}
         if($action eq 'wrong-answer'){
             must(!$version && head($front)=~/^HTTP\/1\.1 502 /,"outside answer CIDR refused");
             close $front;must(!IO::Select->new($hop,$origin)->can_read(.15),"denied answer reached hop/origin");
             my $after=returned($proxy->{pid},$fds);must(finish($proxy,'TERM')==15,"owned proxy termination");
             must(!length(slurp($proxy->{log})),"proxy diagnostics");close $proxy->{out};close $hop;close $origin;
-            push @results,{label=>$label,target=>$target_ip,policy=>$policy_kind,zero_target=>JSON::PP::true,no_fallback=>JSON::PP::true,fd_after=>$after,fd_expected=>$fds};
+            push @results,{label=>$label,target=>$target_ip,policy=>$policy_kind,zero_target=>JSON::PP::true,no_fallback=>JSON::PP::true,fd_after=>$after,fd_expected=>$fds,
+                (defined($resolver_ip)?(resolver=>$resolver_ip,actual_resolver_identity=>JSON::PP::true,no_default_resolver=>JSON::PP::true):())};
             return;
         }
     }
     if(!$version){ready($hop,'r');my $wire=$hop->accept;must($wire,"actual remote upstream accept");cloexec($wire);$wire_in=$wire_out=$wire}
     my $res={label=>$label,upstream=>$hop_ip,target=>$target_ip,transport=>$version?"TLS1.$version":"clear",no_fallback=>JSON::PP::true};
     if(defined $policy_kind){$res->{policy}=$policy_kind}
+    if(defined $resolver_ip){$res->{resolver}=$resolver_ip;$res->{actual_resolver_identity}=JSON::PP::true;$res->{no_default_resolver}=JSON::PP::true}
     if($action eq 'wrong-ca'||$action eq 'wrong-name'){
         must(head($front)=~/^HTTP\/1\.1 502 /,"TLS trust refusal");
         close $front;close $wire_in;my $st=finish($serv,undef);
@@ -197,7 +206,14 @@ sub scenario{
     close $proxy->{out};close $wire_out if $version;close $hop if !$version;close $origin;
     $res->{fd_after}=$after;$res->{fd_expected}=$fds;push @results,$res;
 }
-if(defined($policy_mode)&&$policy_mode eq '--http-outbound'){
+if(defined($policy_mode)&&$policy_mode eq '--resolver-endpoint'){
+    scenario("resolver-v4-target-v6",0,$doc[2],$doc[3],"success","dns",0,$doc[0]);
+    scenario("resolver-v6-target-v4",0,$doc[0],$doc[1],"success","dns",0,$doc[2]);
+    scenario("resolver-v4-tls13",3,$doc[2],$doc[3],"success","dns",1,$doc[0]);
+    scenario("resolver-v6-tls12",2,$doc[0],$doc[1],"success","dns",1,$doc[2]);
+    scenario("resolver-v4-wrong-answer",0,$doc[2],$doc[3],"wrong-answer","dns",0,$doc[0]);
+    scenario("resolver-v6-wrong-answer",0,$doc[0],$doc[1],"wrong-answer","dns",0,$doc[2]);
+}elsif(defined($policy_mode)&&$policy_mode eq '--http-outbound'){
     scenario("http-numeric4",0,$doc[0],$doc[1],"success","numeric",1);
     scenario("http-numeric6",0,$doc[2],$doc[3],"success","numeric",1);
     scenario("http-cname4",0,$doc[0],$doc[1],"success","dns",1);

@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "protocol": "http",
+  "listenPort": 1080,
+  "timeoutMs": 10000,
+  "httpForward": true,
+  "dnsResolver": {
+    "ip": "127.0.0.53",
+    "port": 53,
+    "timeoutMs": 2500,
+    "local": true
+  },
+  "targetPolicy": [
+    {
+      "domainSuffix": "example.test",
+      "ports": [
+        80,
+        443
+      ],
+      "answerCidrs": [
+        "192.0.2.0/24"
+      ],
+      "outbound": "direct"
+    }
+  ]
+}

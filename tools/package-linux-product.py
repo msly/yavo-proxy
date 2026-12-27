@@ -205,6 +205,23 @@ def build(a):
                 "actual HTTP outbound native witness mismatch")
         files["native-http-outbound-verification.json"]=(raw,0o644)
         tls_info["native_http_outbound_receipt_sha256"]=sha(raw)
+    if a.resolver_native_receipt is not None:
+        raw=regular(a.resolver_native_receipt,256*1024);dr=json.loads(raw);rows=dr["results"]
+        labels=["resolver-v4-target-v6","resolver-v6-target-v4","resolver-v4-tls13","resolver-v6-tls12",
+                "resolver-v4-wrong-answer","resolver-v6-wrong-answer"]
+        expected=["192.0.2.10","2001:db8:1::10"]*3
+        require(a.tls is not None and dr["status"]=="passed" and dr["checks"]==6
+                and dr["ordinary_sha256"]==identities["yavo-proxy"] and dr["tls_sha256"]==identities["yavo-proxy-tls"]
+                and dr["namespace"]["only_interface"]=="lo" and dr["namespace"]["no_default_route"] is True
+                and dr["namespace"]["namespace_different_from_parent"] is True
+                and [r["label"] for r in rows]==labels and [r["resolver"] for r in rows]==expected
+                and all(r["fd_after"]==r["fd_expected"] and r["no_fallback"] is True and
+                        r["actual_resolver_identity"] is True and r["no_default_resolver"] is True for r in rows)
+                and all(r["application_sha256"] for r in rows[:4])
+                and all(r["close_notify"] is True for r in rows[2:4])
+                and all(r["zero_target"] is True for r in rows[-2:]),"actual remote resolver native witness mismatch")
+        files["native-resolver-endpoint-verification.json"]=(raw,0o644)
+        tls_info["native_resolver_endpoint_receipt_sha256"]=sha(raw)
     for name in ("yavo-proxy.service","yavo-proxy-tls.service"):
         files["service/"+name]=(regular(ROOT/"product"/"service"/name),0o644)
     files["native-verification.json"]=(evidence_bytes,0o644)
@@ -230,5 +247,5 @@ if __name__ == "__main__":
     p=argparse.ArgumentParser()
     for name in ("ordinary","helper","launcher","native-receipt","output"): p.add_argument("--"+name,type=Path,required=True)
     for name in ("ordinary-sha","helper-sha","launcher-sha","app-commit"):p.add_argument("--"+name,required=True)
-    p.add_argument("--tls",type=Path);p.add_argument("--tls-sha");p.add_argument("--native-tls-receipt",type=Path);p.add_argument("--policy-native-receipt",type=Path);p.add_argument("--http-native-receipt",type=Path)
+    p.add_argument("--tls",type=Path);p.add_argument("--tls-sha");p.add_argument("--native-tls-receipt",type=Path);p.add_argument("--policy-native-receipt",type=Path);p.add_argument("--http-native-receipt",type=Path);p.add_argument("--resolver-native-receipt",type=Path)
     build(p.parse_args())

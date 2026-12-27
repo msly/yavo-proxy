@@ -434,10 +434,21 @@ pub struct RoutePlan {
     hostAliases: Vec[HostAlias] = []
     dnsPort: int = 0
     dnsTimeoutMs: int = 0
+    dnsServer: ?Target = none
     udpTargets: Vec[Target] = []
     udpExternalSource: String = ""
     // Explicit TCP policy only. Never inserted into the exact table.
     policies: Vec[PolicyRule] = []
+}
+
+// Preserve the original port projection for old readers. The actual resolver
+// identity is a separately trusted numeric endpoint, never a route target.
+pub fn dnsEndpoint(plan: RoutePlan) -> Target {
+    if let server = plan.dnsServer {
+        if server.port != plan.dnsPort { return Target{} }
+        return server
+    }
+    return Target{ip: loopbackIp(), port: plan.dnsPort}
 }
 
 // Exact spelling selects the one explicitly configured label. A zero index
@@ -501,6 +512,7 @@ pub fn policySafe(plan: RoutePlan, target: Target, allowPrivate: bool) -> bool {
             (first == 192 && second == 168) ||
             (first == 100 && second >= 64 && second <= 127)) { return false }
     }
+    if plan.dnsPort != 0 && sameEndpoint(target, dnsEndpoint(plan)) { return false }
     for j in 0..plan.upstreams.len() {
         let other = upstreamEndpoint(plan.upstreams[j])
         if sameEndpoint(target, other) { return false }

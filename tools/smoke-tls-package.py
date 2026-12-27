@@ -108,11 +108,17 @@ def main(a):
     (a.work/"http-outbound.stderr").write_bytes(http.stderr)
     require(http.returncode==0,"extracted HTTP outbound TLS suite failed")
     http_gate=import_module("verify-http-outbound").verify(binary,json.loads(http.stdout),True)
+    resolver=subprocess.run([sys.executable,"-B",ROOT/"tests/resolver_endpoint_loopback.py",binary],
+                            cwd=root,env=env,capture_output=True,timeout=120)
+    (a.work/"resolver-endpoint.stdout").write_bytes(resolver.stdout)
+    (a.work/"resolver-endpoint.stderr").write_bytes(resolver.stderr)
+    require(resolver.returncode==0,"extracted resolver endpoint TLS suite failed")
+    resolver_gate=import_module("verify-resolver-endpoint").verify(binary,json.loads(resolver.stdout))
     result={"status":"passed","archive_sha256":archive_hash,"binary_sha256":build["binary_sha256"],
             "checks":sum(len(v) for v in actual_cases.values()),
             "suites":{k:len(v) for k,v in actual_cases.items()},
             "case_inventory_sha256":tls_gate.case_hash(actual_cases),
-            "remote_upstream_smoke":remote_gate,"target_policy_smoke":policy_gate,"http_outbound_smoke":http_gate,
+            "remote_upstream_smoke":remote_gate,"target_policy_smoke":policy_gate,"http_outbound_smoke":http_gate,"resolver_endpoint_smoke":resolver_gate,
             "scope":"same Linux host, fresh extraction, empty HOME, only curl/openssl on PATH; not a container or another OS"}
     print(json.dumps(result,sort_keys=True))
 

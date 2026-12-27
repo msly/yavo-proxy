@@ -320,7 +320,7 @@ DNS A / AAAA 按该族选择，不自动跨族、搜索或回退。配置可不�
 若一个地址不在政策范围、与现有精确端点出口冲突、无效或解析失败，整个请求失败。
 一个请求只选择一个不可变数值目的端点，绝不再次解析、改出口或明文回退。
 
-域政策复用显式可信 **127.0.0.1** DNS TCP 服务（填写 `dnsResolver` 的
+域政策复用显式可信数值 DNS TCP 服务（默认127.0.0.1，其他地址见下节；填写 `dnsResolver` 的
 ip/port/timeoutMs），不发现系统DNS、不把用户授权域名用作上游服务器的bootstrap。
 每次一个 TCP 查询、共同握手期限，至4096字节、32个回答、至8个完整CNAME链环节，
 解析只允许已读名称边界的向后压缩指针。支持同帧完整CNAME→A/AAAA，
@@ -372,3 +372,27 @@ HTTP 出站不返回 SOCKS5 所要求的已真实绑定端点，故 SOCKS5 CONNE
 为 systemd 用户级模板，默认安装前缀及上述配置目录；手动复制、检查及启动。
 普通信号行为不变；TLS 模板显式请求现有有界协作停机。
 安装器不会自动创建、启用或重启服务，亦不会修改 PATH/宿主路由。
+
+### 显式数值 DNS-over-TCP 解析器
+
+原默认 `dnsResolver:{"ip":"127.0.0.1","port":5353,"timeoutMs":2500}`
+完全不变。这仍要求由操作者配置实际支持标准 DNS-over-TCP 的可信服务。
+v2 另支持两个明确且互斥的选择：
+
+* `"local":true`：非默认但本机的环回地址，例如实际启用
+  DNS TCP 的 127.0.0.53:53 服务；IPv6 `::1` 另需根字段 ipv6:true。
+* `"remote":true`：操作者有权使用的明确非环回数值 IPv4 或 IPv6
+  地址/端口。IPv6 同样需要 ipv6:true。不自动发现任何解析器，
+  也不使用系统 resolv.conf、搜索后缀或备用服务器。
+
+不把此配置解释成应用目的地授权：同一 exact resolver endpoint
+不能出现在应用 targets 中，也不能从 targetPolicy 或 DNS 回复中作为
+可拨号应用目标导出；与监听/具名上游端口的既有保守冲突规则仍有效。
+每次只连接指定数值 endpoint，核对实际 peer，严格验证全部回复，
+不因失败换 resolver 或回退其他地址。同一查询的期限如旧。
+这是可信明文 DNS-over-TCP（并非 DoT/DoH/DNSSEC），请勿误用不可信解析器。
+上游服务器本身仍需数值 ip；目标 DNS 配置绝不充当上游 bootstrap。
+
+统一安装包另附 `current/package/ordinary/config-resolver-endpoint.json`
+为本机 stub 与文档网段示例。先复制到私有目录并以自己的实际授权替换；
+`--check-config` 只做离线校验，不会联系 stub。
