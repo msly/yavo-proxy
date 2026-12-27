@@ -255,6 +255,9 @@ pub struct Upstream {
     endpoint: ?Target = none
     login: ?UpstreamLogin = none
     httpConnect: bool = false
+    bootstrapName: String = ""
+    bootstrapAnswers: Vec[Network] = []
+    bootstrapPrivate: bool = false
 }
 
 pub fn upstreamLogin(username: sink String, secret: sink String) -> UpstreamLogin {
@@ -320,6 +323,7 @@ pub fn upstreamEndpoint(hop: Upstream) -> Target {
         if endpoint.port != hop.port { return Target{} }
         return endpoint
     }
+    if hop.bootstrapName.len() != 0 { return Target{} }
     return Target{ip: loopbackIp(), port: hop.port}
 }
 
@@ -435,6 +439,8 @@ pub struct RoutePlan {
     dnsPort: int = 0
     dnsTimeoutMs: int = 0
     dnsServer: ?Target = none
+    bootstrapServer: ?Target = none
+    bootstrapTimeoutMs: int = 0
     udpTargets: Vec[Target] = []
     udpExternalSource: String = ""
     // Explicit TCP policy only. Never inserted into the exact table.
@@ -449,6 +455,22 @@ pub fn dnsEndpoint(plan: RoutePlan) -> Target {
         return server
     }
     return Target{ip: loopbackIp(), port: plan.dnsPort}
+}
+
+pub fn hasBootstrap(plan: RoutePlan) -> bool {
+    for i in 0..plan.upstreams.len() {
+        if plan.upstreams[i].bootstrapName.len() != 0 { return true }
+    }
+    return false
+}
+
+pub fn bootstrapEndpoint(plan: RoutePlan) -> Target {
+    if let server = plan.bootstrapServer { return server }
+    return Target{}
+}
+
+pub fn bootstrapPort(plan: RoutePlan) -> int {
+    return bootstrapEndpoint(plan).port
 }
 
 // Exact spelling selects the one explicitly configured label. A zero index
@@ -513,6 +535,7 @@ pub fn policySafe(plan: RoutePlan, target: Target, allowPrivate: bool) -> bool {
             (first == 100 && second >= 64 && second <= 127)) { return false }
     }
     if plan.dnsPort != 0 && sameEndpoint(target, dnsEndpoint(plan)) { return false }
+    if bootstrapPort(plan) != 0 && sameEndpoint(target, bootstrapEndpoint(plan)) { return false }
     for j in 0..plan.upstreams.len() {
         let other = upstreamEndpoint(plan.upstreams[j])
         if sameEndpoint(target, other) { return false }
@@ -523,6 +546,21 @@ pub fn policySafe(plan: RoutePlan, target: Target, allowPrivate: bool) -> bool {
 pub fn sameEndpoint(left: Target, right: Target) -> bool {
     if left.port != right.port || left.ip != right.ip { return false }
     return left.ip != 0 || ip6.same(address6(left), address6(right))
+}
+
+// Independently authorized control-plane endpoint. Only the common
+// numeric and infrastructure exclusions are shared with target policies.
+pub fn bootstrapAnswer(plan: RoutePlan, index: int, candidate: Target) -> bool {
+    if index < 0 || index >= plan.upstreams.len() { return false }
+    let hop: &Upstream = &plan.upstreams[index]
+    if hop.bootstrapName.len() == 0 || candidate.port != hop.port ||
+        !policySafe(plan, candidate, hop.bootstrapPrivate) || targetIndexOf(plan.targets, candidate) != 0 {
+        return false
+    }
+    for j in 0..hop.bootstrapAnswers.len() {
+        if networkMatches(hop.bootstrapAnswers[j], candidate) { return true }
+    }
+    return false
 }
 
 pub fn withPolicyHop(target: Target, hop: int) -> Target {

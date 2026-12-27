@@ -156,6 +156,19 @@ fn outboundName(name: str) -> bool {
     return true
 }
 
+fn upstreamSlots(raw: str, keys: []String, typed: bool, offset: int) -> Vec[JsonSpan] ! ConfigError {
+    return json.selectObjectStrict(raw, keys, 1) catch shallow {
+        if shallow.code != "depth" || !typed { return err(issue(shallow.code, offset + shallow.offset)) }
+        let found = json.selectObject(raw, keys, 2) catch _ {
+            return err(issue(shallow.code, offset + shallow.offset))
+        }
+        if found[9].start < 0 || found[10].start < 0 { return err(issue(shallow.code, offset + shallow.offset)) }
+        return json.selectObjectStrict(raw, keys, 2) catch e {
+            return err(issue(e.code, offset + e.offset))
+        }
+    }
+}
+
 fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target, named: bool, typed: bool, allow6: bool) -> Upstream ! ConfigError {
     var keys: Vec[String] = ["name".toString(), "ip".toString(), "port".toString()]
     if named {
@@ -164,26 +177,39 @@ fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target, named
         keys.push("remote".toString())
         keys.push("username".toString())
         keys.push("password".toString())
-        if typed { keys.push("type".toString()) }
+        if typed {
+            keys.push("type".toString())
+            keys.push("hostname".toString())
+            keys.push("answerCidrs".toString())
+            keys.push("privateAddresses".toString())
+        }
     }
-    let parts = json.selectObjectStrict(text[span.start..span.end], keys, 1) catch e {
-        return err(issue(e.code, span.start + e.offset))
+    let parts = try upstreamSlots(text[span.start..span.end], keys, typed, span.start)
+    if parts[0].start < 0 || parts[2].start < 0 { return err(issue("missing-upstream-key", span.start)) }
+    var byName = false
+    if typed {
+        byName = parts[9].start >= 0
+        if byName && parts[1].start >= 0 { return err(issue("upstream-host-exclusive", span.start)) }
+        if (parts[10].start >= 0) != byName || (!byName && parts[11].start >= 0) {
+            return err(issue("upstream-bootstrap-fields", span.start))
+        }
     }
-    for i in 0..3 {
-        if parts[i].start < 0 { return err(issue("missing-upstream-key", span.start)) }
-    }
+    if !byName && parts[1].start < 0 { return err(issue("missing-upstream-key", span.start)) }
     let namePos = absoluteSpan(span, parts[0])
     let name = try stringAt(text, namePos)
     if !outboundName(name) { return err(issue("upstream-name", namePos.start)) }
     let ipPos = absoluteSpan(span, parts[1])
-    let ip = try stringAt(text, ipPos)
+    var ip = String{}
+    if !byName { ip = try stringAt(text, ipPos) }
     var remote = false
     if named { remote = try optionalBool(text, absoluteSpan(span, parts[5])) }
-    if ip != "127.0.0.1" && !remote { return err(issue("upstream-ip", ipPos.start)) }
+    if byName {
+        if !remote { return err(issue("upstream-bootstrap-opt-in", span.start)) }
+    } else if ip != "127.0.0.1" && !remote { return err(issue("upstream-ip", ipPos.start)) }
     let portPos = absoluteSpan(span, parts[2])
     let port = try numberAt(text, portPos.start, portPos.end, 1, 65535)
     var endpoint = Target{}
-    if remote {
+    if remote && !byName {
         if let colon = ip.find(":") {
             let address = ip6.parse(ip) ?? return err(issue("upstream-ip", ipPos.start))
             if !allow6 || ip6.text(address) != ip { return err(issue("upstream-ip", ipPos.start)) }
@@ -197,11 +223,19 @@ fn upstreamSpec(text: str, span: JsonSpan, listen: int, allowed: []Target, named
     // Preserve conservative same-listener/local-service port exclusion,
     // and independently reject an exact configured upstream as a target.
     if port == listen || route.targetIndex(allowed, route.loopbackIp(), port) != 0 ||
-        (remote && route.targetIndexOf(allowed, endpoint) != 0) {
+        (remote && !byName && route.targetIndexOf(allowed, endpoint) != 0) {
         return err(issue("upstream-port-conflict", portPos.start))
     }
     var result = Upstream{name: name, port: port}
-    if remote { result.endpoint = some(endpoint) }
+    if remote && !byName { result.endpoint = some(endpoint) }
+    if byName {
+        let hostPos = absoluteSpan(span, parts[9])
+        let host = try stringAt(text, hostPos)
+        if !route.validHostname(host) { return err(issue("upstream-bootstrap-name", hostPos.start)) }
+        result.bootstrapName = host
+        result.bootstrapAnswers = try policyNetworks(text, absoluteSpan(span, parts[10]), allow6)
+        result.bootstrapPrivate = try optionalBool(text, absoluteSpan(span, parts[11]))
+    }
     if typed {
         if parts[8].start < 0 { return err(issue("outbound-type", span.start)) }
         let typePos = absoluteSpan(span, parts[8])
@@ -807,7 +841,7 @@ fn parseInbound(text: str, span: JsonSpan, allow6: bool, routing: RoutePlan, idl
         var selfTarget = route.targetIndex(routing.targets, route.loopbackIp(), port)
         if listen6 { selfTarget = route.targetIndex6(routing.targets, ip6.loopback(), port) }
         if selfTarget != 0 { return err(issue("listener-target-conflict", portPos.start)) }
-        if route.hasUpstreamPort(routing, port) || routing.dnsPort == port { return err(issue("inbound-service-conflict", portPos.start)) }
+        if route.hasUpstreamPort(routing, port) || routing.dnsPort == port || route.bootstrapPort(routing) == port { return err(issue("inbound-service-conflict", portPos.start)) }
     }
     return Inbound{name: name, mode: mode, listenPort: port, listenV6: listen6, workers: workers, waiting: waiting,
         httpForward: local, udpAssociate: udp, udpTargets: udpTargets}
@@ -856,7 +890,7 @@ fn parseInbounds(text: str, span: JsonSpan, allow6: bool, routing: RoutePlan, id
 pub fn parse(text: str) -> Config ! ConfigError {
     if text.len() > byteLimit() { return err(issue("config-too-large", byteLimit())) }
     let keys = ["version".toString(), "protocol".toString(), "listenPort".toString(),
-        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString(), "udpTargets".toString(), "inbounds".toString(), "socks5Upstreams".toString(), "routeRules".toString(), "udpExternal".toString(), "targetPolicy".toString(), "outbounds".toString()]
+        "timeoutMs".toString(), "targetIp".toString(), "targetPorts".toString(), "maxDispatchMs".toString(), "udpAssociate".toString(), "socks5Upstream".toString(), "routes".toString(), "tcpSession".toString(), "hostAliases".toString(), "httpForward".toString(), "dnsResolver".toString(), "dnsHosts".toString(), "targets".toString(), "auth".toString(), "ipv6".toString(), "listenIp".toString(), "dnsHosts6".toString(), "udpTargets".toString(), "inbounds".toString(), "socks5Upstreams".toString(), "routeRules".toString(), "udpExternal".toString(), "targetPolicy".toString(), "outbounds".toString(), "bootstrapResolver".toString()]
     let slots = try rootSlots(text, keys)
     let named = slots[21].start >= 0
     for i in 0..4 {
@@ -995,6 +1029,13 @@ pub fn parse(text: str) -> Config ! ConfigError {
     if !ruleMode {
         try loadDnsAliases(text, slots, listen, multi, allow6, &routing, &aliases)
         routing.hostAliases = aliases
+    }
+    if (slots[27].start >= 0) != route.hasBootstrap(routing) { return err(issue("bootstrap-config-pair", 0)) }
+    if slots[27].start >= 0 {
+        if !multi || !typed { return err(issue("bootstrap-v2-typed-only", slots[27].start)) }
+        let spec = try dnsSpec(text, slots[27], listen, routing, multi, allow6)
+        routing.bootstrapServer = some(spec.server)
+        routing.bootstrapTimeoutMs = spec.timeoutMs
     }
     if policyMode && !allHopsUsed(routing) { return err(issue("unused-upstream", slots[25].start)) }
     let ingress = try credentials(text, slots[16])

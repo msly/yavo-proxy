@@ -1,0 +1,72 @@
+{
+  "version": 2,
+  "timeoutMs": 15000,
+  "tcpSession": {
+    "idleMs": 60000,
+    "maxSessionMs": 3600000
+  },
+  "dnsResolver": {
+    "ip": "127.0.0.53",
+    "port": 53,
+    "timeoutMs": 3000,
+    "local": true
+  },
+  "bootstrapResolver": {
+    "ip": "127.0.0.53",
+    "port": 53,
+    "timeoutMs": 5000,
+    "local": true
+  },
+  "outbounds": [
+    {
+      "name": "encrypted",
+      "type": "socks5",
+      "hostname": "proxy.example.test",
+      "port": 443,
+      "remote": true,
+      "answerCidrs": [
+        "0.0.0.0/0"
+      ],
+      "tlsName": "proxy.example.test",
+      "tlsCa": "upstream-ca.pem"
+    }
+  ],
+  "targetPolicy": [
+    {
+      "cidr": "0.0.0.0/0",
+      "ports": [
+        80,
+        443
+      ],
+      "outbound": "encrypted"
+    },
+    {
+      "domainSuffix": "*",
+      "ports": [
+        80,
+        443
+      ],
+      "answerCidrs": [
+        "0.0.0.0/0"
+      ],
+      "outbound": "encrypted"
+    }
+  ],
+  "inbounds": [
+    {
+      "name": "web",
+      "protocol": "http",
+      "listenPort": 1080,
+      "workers": 2,
+      "waiting": 4,
+      "httpForward": false
+    },
+    {
+      "name": "socks",
+      "protocol": "socks5",
+      "listenPort": 1081,
+      "workers": 2,
+      "waiting": 4
+    }
+  ]
+}

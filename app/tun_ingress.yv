@@ -6,6 +6,10 @@ use route
 use auth
 
 pub fn allowed(settings: Config, udp: bool, report: bool) -> bool {
+    if route.hasBootstrap(settings.routing) {
+        eprintln("TUN ingress does not support hostname bootstrap outbounds")
+        return false
+    }
     if route.hasHttp(settings.routing) {
         eprintln("TUN ingress does not support HTTP CONNECT outbounds")
         return false

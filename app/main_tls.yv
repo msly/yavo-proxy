@@ -14,6 +14,7 @@ use tls/tls_transport
 use tls/shutdown
 use tls/controlled_startup
 use tun_ingress
+use bootstrap
 use ip6
 
 struct SecureTunnel {
@@ -248,11 +249,13 @@ fn prepareTrust(settings: Config) -> Arc[TrustTable] ! int {
 
 fn runMixed(settings: sink Config) -> int {
     let trust = prepareTrust(settings) catch code { return code }
-    if settings.inbounds.len() == 0 {
-        let ready = startup.prepare(settings) catch code { return code }
-        return startup.serve(ready, MixedSingle{settings: settings, policy: MixedPolicy{trust: trust}})
+    var active = settings
+    if !bootstrap.resolveAll(&active) { return 1 }
+    if active.inbounds.len() == 0 {
+        let ready = startup.prepare(active) catch code { return code }
+        return startup.serve(ready, MixedSingle{settings: active, policy: MixedPolicy{trust: trust}})
     }
-    let shared = Arc(settings)
+    let shared = Arc(active)
     let state = Arc(Mutex(IngressState{}))
     return multi_startup.serveWith[MixedInlet](shared, mixedHandlers(shared, state, trust), state)
 }
@@ -292,6 +295,7 @@ fn runControlled(path: str, owner: inout Controller, tunMode: bool, report: bool
         }
     }
     let trust = prepareTrust(settings) catch code { return code }
+    if !bootstrap.resolveAll(&settings) { return 1 }
     let single = settings.inbounds.len() == 0
     if single { addSingle(&settings) }
     let shared = Arc(settings)

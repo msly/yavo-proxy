@@ -1,7 +1,7 @@
 name: Explicit portable TLS Linux candidate
 on:
   push:
-    branches: [proxy-p30-tls-portable-staging, proxy-p31-linux-combined-staging, proxy-p34-remote-auth-staging, proxy-p35-target-policy-staging, proxy-p36-http-outbound-staging, proxy-p37-resolver-endpoint-staging]
+    branches: [proxy-p30-tls-portable-staging, proxy-p31-linux-combined-staging, proxy-p34-remote-auth-staging, proxy-p35-target-policy-staging, proxy-p36-http-outbound-staging, proxy-p37-resolver-endpoint-staging, proxy-p38-upstream-bootstrap-staging]
 permissions:
   contents: read
 env:
@@ -113,6 +113,13 @@ jobs:
           E="$RUNNER_TEMP/tls-portable-evidence"
           python3 -B tests/resolver_endpoint_loopback.py "$W/yavo-proxy-tls" --tls | tee "$E/p37-resolver-endpoint.json"
           python3 -B tools/verify-resolver-endpoint.py "$W/yavo-proxy-tls" "$E/p37-resolver-endpoint.json" --tls | tee "$E/p37-resolver-endpoint-gate.json"
+      - name: Hostname bootstrap on actual portable TLS
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/tls-portable-build"
+          E="$RUNNER_TEMP/tls-portable-evidence"
+          python3 -B tests/bootstrap_loopback.py "$W/yavo-proxy-tls" --tls | tee "$E/p38-bootstrap.json"
+          python3 -B tools/verify-bootstrap.py "$W/yavo-proxy-tls" "$E/p38-bootstrap.json" --tls | tee "$E/p38-bootstrap-gate.json"
       - name: Actual portable candidate archive (native external platform gate still required)
         run: |
           set -euo pipefail
@@ -121,7 +128,7 @@ jobs:
           B="$RUNNER_TEMP/tls-portable-package"
           mkdir -m700 "$B" "$B/yavo-proxy-tls-portable"
           P="$B/yavo-proxy-tls-portable"
-          cp "$W/yavo-proxy-tls" "$W/portable-tls-build.json" "$W/LICENSE-OPENSSL.txt" "$W/OPENSSL-SOURCE-NOTICES.txt" "$W/elf.stdout" "$W/source-signature.stdout" "$E/portable-tls-gate.json" "$E/tls-tun-ingress.json" "$E/p34-remote-upstream.json" "$E/p35-target-policy.json" "$E/p35-target-policy-gate.json" "$E/p36-http-outbound.json" "$E/p36-http-outbound-gate.json" "$E/p37-resolver-endpoint.json" "$E/p37-resolver-endpoint-gate.json" "$P/"
+          cp "$W/yavo-proxy-tls" "$W/portable-tls-build.json" "$W/LICENSE-OPENSSL.txt" "$W/OPENSSL-SOURCE-NOTICES.txt" "$W/elf.stdout" "$W/source-signature.stdout" "$E/portable-tls-gate.json" "$E/tls-tun-ingress.json" "$E/p34-remote-upstream.json" "$E/p35-target-policy.json" "$E/p35-target-policy-gate.json" "$E/p36-http-outbound.json" "$E/p36-http-outbound-gate.json" "$E/p37-resolver-endpoint.json" "$E/p37-resolver-endpoint-gate.json" "$E/p38-bootstrap.json" "$E/p38-bootstrap-gate.json" "$P/"
           cp native/tls-portable-lock.json LICENSE-NOTICE.txt "$P/"
           cp ../compiler-src/LICENSE "$P/LICENSE-YAVO.txt"
           cp "$(dirname "$PROXY_TLS_ZIG")/LICENSE" "$P/LICENSE-ZIG.txt"
@@ -159,6 +166,9 @@ jobs:
           env -i PATH=/usr/bin:/bin HOME="$S/home" TMPDIR="$S/tmp" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 \
             /usr/bin/python3 -B tests/resolver_endpoint_loopback.py "$S/yavo-proxy-tls-portable/yavo-proxy-tls" --tls | tee "$E/p37-resolver-endpoint-extracted.json"
           python3 -B tools/verify-resolver-endpoint.py "$S/yavo-proxy-tls-portable/yavo-proxy-tls" "$E/p37-resolver-endpoint-extracted.json" --tls | tee "$E/p37-resolver-endpoint-extracted-gate.json"
+          env -i PATH=/usr/bin:/bin HOME="$S/home" TMPDIR="$S/tmp" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 \
+            /usr/bin/python3 -B tests/bootstrap_loopback.py "$S/yavo-proxy-tls-portable/yavo-proxy-tls" --tls | tee "$E/p38-bootstrap-extracted.json"
+          python3 -B tools/verify-bootstrap.py "$S/yavo-proxy-tls-portable/yavo-proxy-tls" "$E/p38-bootstrap-extracted.json" --tls | tee "$E/p38-bootstrap-extracted-gate.json"
       - name: Upload actual tested portable binary and notices
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

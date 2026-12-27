@@ -396,3 +396,68 @@ v2 另支持两个明确且互斥的选择：
 统一安装包另附 `current/package/ordinary/config-resolver-endpoint.json`
 为本机 stub 与文档网段示例。先复制到私有目录并以自己的实际授权替换；
 `--check-config` 只做离线校验，不会联系 stub。
+
+## 常用配置：直接访问或经过已获授权的加密 SOCKS 上游
+
+统一安装包 `current/package/ordinary/config-daily-direct.json` 和
+`config-daily-tls-upstream.json` 是两个明确可选的模板，不是默认自动启用的路由。
+前者用本机显式 DNS TCP stub 127.0.0.53:53，HTTP 入站 1080（含单请求 GET/HEAD）
+与 SOCKS5 入站 1081；仅 IPv4，广泛授权公有数值/域名的80/443 TCP端口。
+配置 broad CIDR 和 `*` 即是操作者主动授权，不等于公共中继：
+监听仍为127.0.0.1，私有/固定环回/链路本地等网络按既有条件拒绝。
+如本机其他用户也可连接回环，按需设置已有 `auth`（私有配置文件权限0600）。
+确保该 DNS stub **实际提供 TCP**，否则换用你的可信数值解析器，勿依赖系统隐式DNS。
+单个域政策只选择一个地址族，未启用自动A/AAAA fallback。
+
+加密上游模板使用 TLS 封装 SOCKS5，要求明确可信服务，
+`proxy.example.test` 是保留示例域名，不是真实服务。替换 hostname、
+tlsName（通常是服务证书的 DNS 名）、端口、CA 和你实际授权的 answerCidrs；
+如上游要求 RFC1929 认证，在私有出站记录设成对 username/password。
+CA 文件 `upstream-ca.pem` 必须由你从可信来源提供，不能关闭校验。
+准备配置：
+
+```sh
+APP="$HOME/.yavo-proxy/current/bin"
+SAMPLE="$HOME/.yavo-proxy/current/package/ordinary"
+CFG="$HOME/.config/yavo-proxy"
+umask 077
+mkdir -p "$CFG"
+(set -C; cat "$SAMPLE/config-daily-direct.json" > "$CFG/yavo-proxy.json")
+"$APP/yavo-proxy" --check-config "$CFG/yavo-proxy.json"
+# 选择直接模式，前台运行；停止用当前进程的 Ctrl-C：
+"$APP/yavo-proxy" --config "$CFG/yavo-proxy.json"
+```
+
+另一终端的应用可使用 `http://127.0.0.1:1080` HTTP 代理或
+`socks5h://127.0.0.1:1081` SOCKS5 代理；不要连接未授权服务。
+加密模式需你先私下修改模板和CA，固定工作目录：
+
+```sh
+(set -C; cat "$SAMPLE/config-daily-tls-upstream.json" > "$CFG/yavo-proxy-tls.json")
+# 编辑私有配置、提供相对CA文件后：
+cd "$CFG"
+"$APP/yavo-proxy-tls" --check-config yavo-proxy-tls.json
+"$APP/yavo-proxy-tls" --config yavo-proxy-tls.json --graceful-stop
+```
+
+两份模板的监听端口相同，一次只启动一个。
+经TLS上游的普通非CONNECT HTTP未支持；需应用使用HTTP CONNECT或 SOCKS5。
+不要把本机明文入口和上游已加密信道混淆。
+
+### 独立上游 hostname bootstrap
+
+新 typed v2 outbounds 可用 `hostname` 替代数值 `ip`，不可同时给两者。
+必须 remote:true、明确单族 `answerCidrs` 及根字段 `bootstrapResolver`。
+默认拒绝私有/固定环回/链路本地/无效地址；个别私有网络需额外
+privateAddresses:true 且明确CIDR，固定入口127.0.0.1和::1仍不可作答案。
+bootstrapResolver 使用前节相同的严格数值端点语法；与目标dnsResolver
+是独立角色。可明确让二者使用同一可信服务，但不默认为彼此的备用。
+所有最终地址都按对应名称自身的答案CIDR与控制面冲突检查验证，
+拒绝混合未授权答案、CNAME循环/断链、目标表/解析器/其他上游冲突。
+整个启动共享一个有界bootstrapResolver.timeoutMs；全部成功才选定每个
+唯一数值上游端点、绑定监听和开始处理请求。不会自动刷新、再次解析、
+访问系统DNS或更换上游。需要更新端点时显式重启。
+TLS名称继续由独立tlsName与CA验证，不由bootstrap DNS结果替换。
+`--check-config` 只验证结构和本地信任材料，无DNS或拨号，不能证明实际服务可连。
+TUN入口明确拒绝hostname bootstrap和宽泛targetPolicy：仍为显式隔离、精确数值目标，
+普通TUN可选严格UDP，TLS TUN仅TCP。没有自动改写系统路由，也未支持所有sing-box协议。

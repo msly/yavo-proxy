@@ -241,10 +241,12 @@ struct Answer {
     address: ?Target = none
 }
 
-fn policyResponse(q: []byte, response: []byte, plan: RoutePlan, rule: PolicyRule, host: str, port: int) -> ?Target {
-    if q.len() < 18 || q.len() > 271 || response.len() < q.len() || response.len() > 4096 ||
-        rule.answers.len() == 0 { return none }
-    let family6 = rule.answers[0].kind == 6
+// Decode the complete DNS answer chain and preserve every terminal numeric
+// candidate in wire order. This function does not authorize any dial.
+// The application and outbound bootstrap callers validate every candidate
+// independently before selecting the first one.
+fn completeResponse(q: []byte, response: []byte, host: str, port: int, family6: bool) -> ?Vec[Target] {
+    if q.len() < 18 || q.len() > 271 || response.len() < q.len() || response.len() > 4096 { return none }
     var kind = 1
     var width = 4
     if family6 {
@@ -284,10 +286,7 @@ fn policyResponse(q: []byte, response: []byte, plan: RoutePlan, rule: PolicyRule
                 let ip = ip6.wire(response, at) ?? return none
                 candidate = route.target6(ip, port)
             } else if !route.validIp(candidate.ip) { return none }
-            // All addresses (including extraneous records) must be safe;
-            // the complete chain below additionally rejects unrelated RRs.
-            let authorized = route.policyAnswer(plan, rule, candidate) ?? return none
-            answer.address = some(authorized)
+            answer.address = some(candidate)
         }
         at += size
         answers.push(answer)
@@ -302,8 +301,7 @@ fn policyResponse(q: []byte, response: []byte, plan: RoutePlan, rule: PolicyRule
         if visited.len() > 8 { return none }
         visited.push(current.clone())
         var alias = String{}
-        var first: ?Target = none
-        var haveAddress = false
+        var terminal: Vec[Target] = []
         var matches = 0
         for i in 0..answers.len() {
             let item: &Answer = &answers[i]
@@ -313,10 +311,7 @@ fn policyResponse(q: []byte, response: []byte, plan: RoutePlan, rule: PolicyRule
                 if alias.len() != 0 { return none }
                 alias = item.alias.clone()
             } else if let address = item.address {
-                if !haveAddress {
-                    first = some(address)
-                    haveAddress = true
-                }
+                terminal.push(address)
             } else { return none }
         }
         consumed += matches
@@ -325,9 +320,20 @@ fn policyResponse(q: []byte, response: []byte, plan: RoutePlan, rule: PolicyRule
             current = alias
             continue
         }
-        if consumed != answers.len() { return none }
-        return first
+        if consumed != answers.len() || terminal.len() == 0 { return none }
+        return some(terminal)
     }
+}
+
+fn policyResponse(q: []byte, response: []byte, plan: RoutePlan, rule: PolicyRule, host: str, port: int) -> ?Target {
+    if rule.answers.len() == 0 { return none }
+    let candidates = completeResponse(q, response, host, port, rule.answers[0].kind == 6) ?? return none
+    var first: ?Target = none
+    for candidate in candidates {
+        let authorized = route.policyAnswer(plan, rule, candidate) ?? return none
+        if let existing = first {} else { first = some(authorized) }
+    }
+    return first
 }
 
 // A single DNS-over-TCP request, one total budget, at most eight CNAME
@@ -347,4 +353,24 @@ pub fn resolvePolicy(host: str, port: int, plan: RoutePlan, rule: PolicyRule, ha
     let selected = policyResponse(req, response, plan, rule, host, port) ?? return err(.InvalidArgument)
     let _ = try relay.remaining(end)
     return selected
+}
+
+// The separate startup resolver never consumes the target DNS policy or
+// its transport. The caller supplies one absolute deadline for all hops.
+pub fn resolveBootstrap(plan: RoutePlan, index: int, end: int) -> Target ! tcp.Error {
+    if index < 0 || index >= plan.upstreams.len() { return err(.InvalidArgument) }
+    let hop: &Upstream = &plan.upstreams[index]
+    if !route.validHostname(hop.bootstrapName) || hop.bootstrapAnswers.len() == 0 ||
+        plan.bootstrapTimeoutMs < 1 || plan.bootstrapTimeoutMs > 60000 { return err(.InvalidArgument) }
+    let family6 = hop.bootstrapAnswers[0].kind == 6
+    var kind = 1
+    if family6 { kind = 28 }
+    let req = try queryType(hop.bootstrapName, kind)
+    let response = try exchange(req, route.bootstrapEndpoint(plan), end, 4096)
+    let candidates = completeResponse(req, response, hop.bootstrapName, hop.port, family6) ?? return err(.InvalidArgument)
+    for candidate in candidates {
+        if !route.bootstrapAnswer(plan, index, candidate) { return err(.InvalidArgument) }
+    }
+    let _ = try relay.remaining(end)
+    return candidates[0]
 }

@@ -1,0 +1,30 @@
+// Startup resolution is an explicit control-plane operation, not a
+// per-request DNS route and not a global mutable lookup table.
+use std/tcp
+use config
+use route
+use dns
+
+pub fn resolveAll(settings: inout Config) -> bool {
+    if !route.hasBootstrap(settings.routing) { return true }
+    let end = tcp.nowMs() + settings.routing.bootstrapTimeoutMs
+    var resolved: Vec[Target] = []
+    for i in 0..settings.routing.upstreams.len() {
+        if settings.routing.upstreams[i].bootstrapName.len() == 0 {
+            resolved.push(Target{})
+        } else {
+            let selected = dns.resolveBootstrap(settings.routing, i, end) catch _ {
+                eprintln("upstream bootstrap failed")
+                return false
+            }
+            resolved.push(selected)
+        }
+    }
+    // No endpoint is published until every named upstream has passed.
+    // parseUpstreams already requires distinct ports among all hops.
+    for i in 0..resolved.len() {
+        let selected = resolved[i]
+        if selected.port != 0 { settings.routing.upstreams[i].endpoint = some(selected) }
+    }
+    return true
+}

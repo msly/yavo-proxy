@@ -53,7 +53,7 @@ fn prepareBoundOwned(routing: RoutePlan, dispatch: int, listen6: bool, port: int
     }
     var selfTarget = route.targetIndex(routing.targets, route.loopbackIp(), bound)
     if listen6 { selfTarget = route.targetIndex6(routing.targets, ip6.loopback(), bound) }
-    if selfTarget != 0 || route.hasUpstreamPort(routing, bound) || routing.dnsPort == bound {
+    if selfTarget != 0 || route.hasUpstreamPort(routing, bound) || routing.dnsPort == bound || route.bootstrapPort(routing) == bound {
         eprintln("upstream must not be the listener")
         return err(2)
     }

@@ -6,6 +6,7 @@ use auth
 use startup
 use multi_startup
 use tun_ingress
+use bootstrap
 
 fn run() -> int {
     let argv = os.args()
@@ -95,10 +96,12 @@ fn serveWithRoutes(settings: sink Config, report: bool) -> int {
         eprintln("TLS outbounds require yavo-proxy-tls --config FILE")
         return 2
     }
-    if settings.inbounds.len() != 0 { return multi_startup.serve(settings) }
-    let ready = startup.prepare(settings) catch code { return code }
-    if report && !tun_ingress.writeRoutes(settings.routing) { return 1 }
-    let handler = Handler{settings: settings}
+    var active = settings
+    if !bootstrap.resolveAll(&active) { return 1 }
+    if active.inbounds.len() != 0 { return multi_startup.serve(active) }
+    let ready = startup.prepare(active) catch code { return code }
+    if report && !tun_ingress.writeRoutes(active.routing) { return 1 }
+    let handler = Handler{settings: active}
     return startup.serve(ready, handler)
 }
 

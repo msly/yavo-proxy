@@ -189,3 +189,22 @@ TLS uses the separate yavo-proxy-tls.service template with
 with conflicting listeners. User service availability depends on the
 host; the installer does not enable or start them, does not grant
 privileges or persist sessions, and does not install host routes.
+
+## Upgrading or rolling back a running service
+
+`install.sh install` and `rollback` only switch the managed **current**
+state. They do not restart running processes, update an active executable
+mapping, or modify/roll back any operator configuration or CA file.
+Before switching to an older package, use `install.sh status` to identify
+the previous exact manifest hash; explicitly run that installed release's
+binary `$HOME/.yavo-proxy/releases/<previous-manifest>/bin/yavo-proxy[-tls]`
+with `--check-config` against the intended private configuration, from the
+fixed CA working directory for TLS. An older version may reject newer JSON
+keys; use the matching previously saved configuration, never disable validation.
+After a permitted version switch, explicitly stop the running foreground
+process (or `systemctl --user stop <selected-unit>` if you independently set
+that up), then start the desired new `current/bin` command with the checked
+config. A running process is not automatically upgraded. Do not start both
+configurations on conflicting listeners. The installer never enables or
+starts systemd. See ordinary/README.md for daily direct and encrypted-upstream
+configuration examples and the explicit bootstrap/target DNS distinction.

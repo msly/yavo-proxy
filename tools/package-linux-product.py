@@ -222,6 +222,23 @@ def build(a):
                 and all(r["zero_target"] is True for r in rows[-2:]),"actual remote resolver native witness mismatch")
         files["native-resolver-endpoint-verification.json"]=(raw,0o644)
         tls_info["native_resolver_endpoint_receipt_sha256"]=sha(raw)
+    if a.bootstrap_native_receipt is not None:
+        raw=regular(a.bootstrap_native_receipt,256*1024);br=json.loads(raw);rows=br["results"]
+        labels=["bootstrap-v4","bootstrap-v6","bootstrap-tls12","bootstrap-tls13","bootstrap-wrong-name","bootstrap-denied-v4","bootstrap-denied-v6"]
+        require(a.tls is not None and br["status"]=="passed" and br["checks"]==7
+                and br["ordinary_sha256"]==identities["yavo-proxy"] and br["tls_sha256"]==identities["yavo-proxy-tls"]
+                and br["namespace"]["only_interface"]=="lo" and br["namespace"]["no_default_route"] is True
+                and br["namespace"]["namespace_different_from_parent"] is True
+                and [r["label"] for r in rows]==labels
+                and [r["bootstrap"] for r in rows]==["2001:db8:1::10","192.0.2.10","2001:db8:1::10","192.0.2.10","2001:db8:1::10","2001:db8:1::10","192.0.2.10"]
+                and all(r["actual_bootstrap_identity"] is True and r["no_fallback"] is True for r in rows)
+                and all(r["fd_after"]==r["fd_expected"] and r["bootstrap_before_listener"] is True for r in rows[:5])
+                and all(r["application_sha256"] for r in rows[:4])
+                and all(r["close_notify"] is True for r in rows[2:4])
+                and rows[4]["zero_decrypted_http"] is True
+                and all(r["zero_listener"] is True and r["zero_target"] is True for r in rows[-2:]),"actual hostname bootstrap native witness mismatch")
+        files["native-bootstrap-verification.json"]=(raw,0o644)
+        tls_info["native_bootstrap_receipt_sha256"]=sha(raw)
     for name in ("yavo-proxy.service","yavo-proxy-tls.service"):
         files["service/"+name]=(regular(ROOT/"product"/"service"/name),0o644)
     files["native-verification.json"]=(evidence_bytes,0o644)
@@ -247,5 +264,5 @@ if __name__ == "__main__":
     p=argparse.ArgumentParser()
     for name in ("ordinary","helper","launcher","native-receipt","output"): p.add_argument("--"+name,type=Path,required=True)
     for name in ("ordinary-sha","helper-sha","launcher-sha","app-commit"):p.add_argument("--"+name,required=True)
-    p.add_argument("--tls",type=Path);p.add_argument("--tls-sha");p.add_argument("--native-tls-receipt",type=Path);p.add_argument("--policy-native-receipt",type=Path);p.add_argument("--http-native-receipt",type=Path);p.add_argument("--resolver-native-receipt",type=Path)
+    p.add_argument("--tls",type=Path);p.add_argument("--tls-sha");p.add_argument("--native-tls-receipt",type=Path);p.add_argument("--policy-native-receipt",type=Path);p.add_argument("--http-native-receipt",type=Path);p.add_argument("--resolver-native-receipt",type=Path);p.add_argument("--bootstrap-native-receipt",type=Path)
     build(p.parse_args())

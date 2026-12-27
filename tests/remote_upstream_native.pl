@@ -15,7 +15,7 @@ use Time::HiRes qw(time sleep);
 use Cwd qw(abs_path);
 use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC);
 my ($host_net,$host_user,$ordinary,$tls,$policy_mode)=@ARGV;
-die "arguments\n" unless (@ARGV==4 || (@ARGV==5 && ($policy_mode eq '--target-policy'||$policy_mode eq '--http-outbound'||$policy_mode eq '--resolver-endpoint'))) && $ordinary=~m{^/} && $tls=~m{^/}
+die "arguments\n" unless (@ARGV==4 || (@ARGV==5 && ($policy_mode eq '--target-policy'||$policy_mode eq '--http-outbound'||$policy_mode eq '--resolver-endpoint'||$policy_mode eq '--bootstrap-hostname'))) && $ordinary=~m{^/} && $tls=~m{^/}
     && -f $ordinary && -x $ordinary && !-l $ordinary && -f $tls && -x $tls && !-l $tls;
 my $here=readlink('/proc/self/ns/net');my $user=readlink('/proc/self/ns/user');
 my $parent=readlink('/proc/'.getppid().'/ns/net');
@@ -79,7 +79,7 @@ my $name='p34-fixture-user';my $secret='p34-fixture-secret';
 my $auth_packet=pack('CC',1,length $name).$name.pack('C',length $secret).$secret;
 my @results;
 sub scenario{
-    my($label,$version,$hop_ip,$target_ip,$action,$policy_kind,$http_mode,$resolver_ip)=@_;
+    my($label,$version,$hop_ip,$target_ip,$action,$policy_kind,$http_mode,$resolver_ip,$bootstrap_ip)=@_;
     my $origin=listener($target_ip);
     my $target_port=$origin->sockport;my $target=authority($target_ip,$target_port);
     my $hop=listener($hop_ip);my $hop_port=$hop->sockport;
@@ -115,12 +115,53 @@ sub scenario{
         }
         $config->{targetPolicy}=[$rule];
     }
+    my $boot_dns;
+    if(defined $bootstrap_ip){
+        for(1..8){
+            $boot_dns=listener($bootstrap_ip);
+            last if $boot_dns->sockport!=$hop_port && $boot_dns->sockport!=$target_port &&
+                (!defined($resolver)||$boot_dns->sockport!=$resolver->sockport);
+            close $boot_dns;undef $boot_dns;
+        }
+        must(defined($boot_dns),"distinct bootstrap resolver endpoint");
+        if(!$http_mode){$entry->{type}='socks5';$config->{outbounds}=delete $config->{socks5Upstreams}}
+        delete $entry->{ip};$entry->{hostname}='upstream.p38.test';
+        $entry->{answerCidrs}=[$hop_ip.(index($hop_ip,':')>=0?'/128':'/32')];
+        $config->{bootstrapResolver}={ip=>$bootstrap_ip,remote=>JSON::PP::true,port=>0+$boot_dns->sockport,timeoutMs=>1800};
+    }
     open my $policy,'>',"$label.json" or die $!;print $policy encode_json($config);close $policy or die $!;
     my $binary=$version?$tls:$ordinary;
     my $pre=process("$label-pre.stderr",$binary,'--check-config',"$label.json");
     close $pre->{in};must(line($pre->{out}) eq "config=ok\n","offline preflight");must(finish($pre,undef)==0&&!length(slurp($pre->{log})),"offline preflight exit");close $pre->{out};
+    if(defined $boot_dns){must(!IO::Select->new($boot_dns)->can_read(.15),"offline config contacted bootstrap")}
     my $proxy=process("$label-proxy.stderr",'/usr/bin/prlimit','--nofile=24:24','--',$binary,'--config',"$label.json");
-    close $proxy->{in};my $r=line($proxy->{out});must($r=~/^listen=127\.0\.0\.1:([1-9][0-9]*)\n$/,"readiness");
+    close $proxy->{in};
+    if(defined $boot_dns){
+        ready($boot_dns,'r');my $b=$boot_dns->accept;must($b,"actual bootstrap accept");cloexec($b);
+        must($b->sockhost eq $bootstrap_ip && $b->sockport==$boot_dns->sockport,"actual bootstrap identity");
+        my $length=unpack('n',exact($b,2));my $q=exact($b,$length);
+        my $six=index($hop_ip,':')>=0;my $kind=$six?28:1;
+        my $name=pack('C',8).'upstream'.pack('C',3).'p38'.pack('C',4).'test'."\0";
+        must(substr($q,2,10) eq pack('n5',256,1,0,0,0)&&substr($q,12) eq $name.pack('nn',$kind,1),"actual startup query, not target DNS");
+        my $alias=pack('C',4).'edge'.pack('C',3).'p38'.pack('C',4).'test'."\0";
+        my $rdata=inet_pton($six?AF_INET6:AF_INET,$action eq 'wrong-bootstrap'?$target_ip:$hop_ip);
+        my $rr1=pack('n',0xc00c).pack('nnNn',5,1,30,length $alias).$alias;
+        my $rr2=pack('n',0xc000+length($q)+12).pack('nnNn',$kind,1,30,length $rdata).$rdata;
+        my $response=substr($q,0,2).pack('n5',0x8180,1,2,0,0).substr($q,12).$rr1.$rr2;
+        tx($b,pack('n',length($response)).$response);ready($b,'r');my $n=sysread($b,my $x,1);
+        must(defined($n)&&$n==0,"bootstrap closed before publishing");close $b;
+        if($action eq 'wrong-bootstrap'){
+            ready($proxy->{out},'r');my $n=sysread($proxy->{out},my $x,1);must(defined($n)&&$n==0,"bad bootstrap published listener");
+            must(finish($proxy,undef)==256&&slurp($proxy->{log}) eq "upstream bootstrap failed\n","bad bootstrap exit");
+            must(!IO::Select->new($origin,$hop,$boot_dns)->can_read(.15),"bad bootstrap dial or fallback");
+            close $proxy->{out};close $origin;close $hop;close $boot_dns;
+            push @results,{label=>$label,bootstrap=>$bootstrap_ip,actual_bootstrap_identity=>JSON::PP::true,zero_listener=>JSON::PP::true,zero_target=>JSON::PP::true,no_fallback=>JSON::PP::true};
+            return;
+        }
+        must(!IO::Select->new($hop,$origin)->can_read(.1),"bootstrap reached actual hop/target before application") if !$version;
+    }
+    my $r=line($proxy->{out});must($r=~/^listen=127\.0\.0\.1:([1-9][0-9]*)\n$/,"readiness");
+
     my $front_port=$1;my $fds=fdcount($proxy->{pid});
     my $front=connect_at('127.0.0.1',$front_port);
     tx($front,"CONNECT $front_target HTTP/1.1\r\nHost: $front_target\r\n\r\n");
@@ -153,6 +194,7 @@ sub scenario{
     my $res={label=>$label,upstream=>$hop_ip,target=>$target_ip,transport=>$version?"TLS1.$version":"clear",no_fallback=>JSON::PP::true};
     if(defined $policy_kind){$res->{policy}=$policy_kind}
     if(defined $resolver_ip){$res->{resolver}=$resolver_ip;$res->{actual_resolver_identity}=JSON::PP::true;$res->{no_default_resolver}=JSON::PP::true}
+    if(defined $bootstrap_ip){$res->{bootstrap}=$bootstrap_ip;$res->{actual_bootstrap_identity}=JSON::PP::true;$res->{bootstrap_before_listener}=JSON::PP::true}
     if($action eq 'wrong-ca'||$action eq 'wrong-name'){
         must(head($front)=~/^HTTP\/1\.1 502 /,"TLS trust refusal");
         close $front;close $wire_in;my $st=finish($serv,undef);
@@ -203,10 +245,20 @@ sub scenario{
     my $after=returned($proxy->{pid},$fds);
     must(finish($proxy,'TERM')==15,"owned proxy termination");
     my $stderr=slurp($proxy->{log});must(!length($stderr) && index($stderr,$name)<0 && index($stderr,$secret)<0,"proxy leaked diagnostics or credentials");
+    if(defined $boot_dns){must(!IO::Select->new($boot_dns)->can_read(.15),"repeated implicit bootstrap");close $boot_dns}
     close $proxy->{out};close $wire_out if $version;close $hop if !$version;close $origin;
     $res->{fd_after}=$after;$res->{fd_expected}=$fds;push @results,$res;
 }
-if(defined($policy_mode)&&$policy_mode eq '--resolver-endpoint'){
+if(defined($policy_mode)&&$policy_mode eq '--bootstrap-hostname'){
+    scenario("bootstrap-v4",0,$doc[0],$doc[1],"success","dns",0,undef,$doc[2]);
+    scenario("bootstrap-v6",0,$doc[2],$doc[3],"success","dns",1,undef,$doc[0]);
+    scenario("bootstrap-tls12",2,$doc[0],$doc[1],"success","dns",0,undef,$doc[2]);
+    scenario("bootstrap-tls13",3,$doc[2],$doc[3],"success","dns",1,undef,$doc[0]);
+    scenario("bootstrap-wrong-name",3,$doc[0],$doc[1],"wrong-name","dns",1,undef,$doc[2]);
+    scenario("bootstrap-denied-v4",0,$doc[0],$doc[1],"wrong-bootstrap","numeric",0,undef,$doc[2]);
+    scenario("bootstrap-denied-v6",0,$doc[2],$doc[3],"wrong-bootstrap","numeric",0,undef,$doc[0]);
+}elsif(defined($policy_mode)&&$policy_mode eq '--resolver-endpoint'){
+
     scenario("resolver-v4-target-v6",0,$doc[2],$doc[3],"success","dns",0,$doc[0]);
     scenario("resolver-v6-target-v4",0,$doc[0],$doc[1],"success","dns",0,$doc[2]);
     scenario("resolver-v4-tls13",3,$doc[2],$doc[3],"success","dns",1,$doc[0]);

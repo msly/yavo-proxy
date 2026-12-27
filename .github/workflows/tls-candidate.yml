@@ -2,7 +2,7 @@ name: TLS upstream candidate (opt-in Linux)
 
 on:
   push:
-    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p28-udp-external-staging, proxy-p30-tls-portable-staging, proxy-p31-linux-combined-staging, proxy-p34-remote-auth-staging, proxy-p34-remote-auth-r1-dynamic-staging, proxy-p35-target-policy-staging, proxy-p36-http-outbound-staging, proxy-p37-resolver-endpoint-staging]
+    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p28-udp-external-staging, proxy-p30-tls-portable-staging, proxy-p31-linux-combined-staging, proxy-p34-remote-auth-staging, proxy-p34-remote-auth-r1-dynamic-staging, proxy-p35-target-policy-staging, proxy-p36-http-outbound-staging, proxy-p37-resolver-endpoint-staging, proxy-p38-upstream-bootstrap-staging]
   workflow_dispatch:
 
 permissions:
@@ -249,6 +249,15 @@ jobs:
             python3 -B tests/resolver_endpoint_loopback.py "$RUNNER_TEMP/tls-san/proxy-tls-san" --tls | tee "$E/resolver-endpoint-san.json"
           python3 -B tools/verify-resolver-endpoint.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" "$E/resolver-endpoint-release.json" --tls | tee "$E/resolver-endpoint-release-gate.json"
           python3 -B tools/verify-resolver-endpoint.py "$RUNNER_TEMP/tls-san/proxy-tls-san" "$E/resolver-endpoint-san.json" --tls | tee "$E/resolver-endpoint-san-gate.json"
+      - name: Hostname bootstrap with actual TLS Release and sanitizers
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/tls-evidence"
+          python3 -B tests/bootstrap_loopback.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" --tls | tee "$E/bootstrap-release.json"
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            python3 -B tests/bootstrap_loopback.py "$RUNNER_TEMP/tls-san/proxy-tls-san" --tls | tee "$E/bootstrap-san.json"
+          python3 -B tools/verify-bootstrap.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" "$E/bootstrap-release.json" --tls | tee "$E/bootstrap-release-gate.json"
+          python3 -B tools/verify-bootstrap.py "$RUNNER_TEMP/tls-san/proxy-tls-san" "$E/bootstrap-san.json" --tls | tee "$E/bootstrap-san-gate.json"
       - name: Package the same actual tested TLS binary and verify fresh extraction
         run: |
           set -euo pipefail
@@ -291,5 +300,7 @@ jobs:
             ${{ runner.temp }}/tls-extracted/http-outbound.stderr
             ${{ runner.temp }}/tls-extracted/resolver-endpoint.stdout
             ${{ runner.temp }}/tls-extracted/resolver-endpoint.stderr
+            ${{ runner.temp }}/tls-extracted/bootstrap.stdout
+            ${{ runner.temp }}/tls-extracted/bootstrap.stderr
           if-no-files-found: warn
           retention-days: 14

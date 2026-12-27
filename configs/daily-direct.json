@@ -1,0 +1,52 @@
+{
+  "version": 2,
+  "timeoutMs": 15000,
+  "tcpSession": {
+    "idleMs": 60000,
+    "maxSessionMs": 3600000
+  },
+  "dnsResolver": {
+    "ip": "127.0.0.53",
+    "port": 53,
+    "timeoutMs": 3000,
+    "local": true
+  },
+  "targetPolicy": [
+    {
+      "cidr": "0.0.0.0/0",
+      "ports": [
+        80,
+        443
+      ],
+      "outbound": "direct"
+    },
+    {
+      "domainSuffix": "*",
+      "ports": [
+        80,
+        443
+      ],
+      "answerCidrs": [
+        "0.0.0.0/0"
+      ],
+      "outbound": "direct"
+    }
+  ],
+  "inbounds": [
+    {
+      "name": "web",
+      "protocol": "http",
+      "listenPort": 1080,
+      "workers": 2,
+      "waiting": 4,
+      "httpForward": true
+    },
+    {
+      "name": "socks",
+      "protocol": "socks5",
+      "listenPort": 1081,
+      "workers": 2,
+      "waiting": 4
+    }
+  ]
+}
