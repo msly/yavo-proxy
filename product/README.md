@@ -134,3 +134,16 @@ not an independent code-signing claim.
 口令不加密；HTTPS 目标不会保护代理握手，需保密时选 TLS 上游。
 脱敏配置和详细约束见随包 ordinary/README.md。保持配置私有，不存入
 命令行/日志。旧 TUN/UDP、授权目标和隔离边界不变。
+
+## 显式日常 TCP 策略（与 TUN 区分）
+
+普通包里的 `ordinary/README.md` 详细说明新的 v2 `targetPolicy` 与旧精确路由的区别，
+`ordinary/config-target-policy.json` 是文档网段的可编辑示例。
+复制到只供自己的目录，替换明确获授权的网段、域后缀、端口、受信解析器或出口。
+先离线预检：
+
+    ~/.yavo-proxy/current/bin/yavo-proxy --check-config /absolute/private/config.json
+
+按配置使用普通入口，或含TLS-SOCKS5时使用安装的 `yavo-proxy-tls --config FILE`。
+仅本机监听，不修改宿主网络；动态TCP政策不会被TUN manager用于安装宽泛路由，
+旧TUN入口明确拒绝它。没有全量协议或真实公网部署声明。

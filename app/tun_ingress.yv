@@ -6,6 +6,10 @@ use route
 use auth
 
 pub fn allowed(settings: Config, udp: bool, report: bool) -> bool {
+    if settings.routing.policies.len() != 0 {
+        eprintln("TUN ingress requires exact numeric target routes, not targetPolicy")
+        return false
+    }
     if !settings.socks || settings.listenV6 || settings.inbounds.len() != 0 ||
         auth.enabled(settings.credentials) || settings.httpForward || settings.udpAssociate != udp ||
         (udp && (settings.routing.udpExternalSource.len() == 0 || settings.routing.udpTargets.len() == 0)) {

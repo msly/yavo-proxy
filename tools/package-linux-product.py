@@ -172,6 +172,20 @@ def build(a):
         files["launcher/"+name]=(launch[name][0],0o644)
     for name in ("README.md","tun-tcp.json","tun-udp.json","install.sh"):
         files[name]=(regular(ROOT/"product"/name),0o755 if name=="install.sh" else 0o644)
+    if a.policy_native_receipt is not None:
+        raw = regular(a.policy_native_receipt, 256*1024);pr = json.loads(raw)
+        labels=["policy-numeric4","policy-numeric6","policy-cname4","policy-cname6","policy-tls12","policy-tls13",
+                "policy-wrong-answer4","policy-wrong-answer6"]
+        require(a.tls is not None and pr["status"]=="passed" and pr["checks"]==8
+                and pr["ordinary_sha256"]==identities["yavo-proxy"] and pr["tls_sha256"]==identities["yavo-proxy-tls"]
+                and pr["namespace"]["only_interface"]=="lo" and pr["namespace"]["no_default_route"] is True
+                and pr["namespace"]["namespace_different_from_parent"] is True
+                and [r["label"] for r in pr["results"]]==labels
+                and all(r["fd_after"]==r["fd_expected"] and r["no_fallback"] is True for r in pr["results"])
+                and all(r["zero_target"] is True for r in pr["results"][-2:])
+                and all(r["close_notify"] is True for r in pr["results"][4:6]),"actual policy native witness mismatch")
+        files["native-target-policy-verification.json"]=(raw,0o644)
+        tls_info["native_target_policy_receipt_sha256"]=sha(raw)
     files["native-verification.json"]=(evidence_bytes,0o644)
     files["BUILD-INFO.json"]=(json.dumps({"schema":1,"kind":"owner-managed tested Linux candidate, not a release",
         "application_commit":a.app_commit,"compiler_commit":PIN,"mature_helper_commit":HEV_COMMIT,
@@ -195,5 +209,5 @@ if __name__ == "__main__":
     p=argparse.ArgumentParser()
     for name in ("ordinary","helper","launcher","native-receipt","output"): p.add_argument("--"+name,type=Path,required=True)
     for name in ("ordinary-sha","helper-sha","launcher-sha","app-commit"):p.add_argument("--"+name,required=True)
-    p.add_argument("--tls",type=Path);p.add_argument("--tls-sha");p.add_argument("--native-tls-receipt",type=Path)
+    p.add_argument("--tls",type=Path);p.add_argument("--tls-sha");p.add_argument("--native-tls-receipt",type=Path);p.add_argument("--policy-native-receipt",type=Path)
     build(p.parse_args())

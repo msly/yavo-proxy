@@ -110,16 +110,42 @@ pub fn resolve(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> int !
     return selected
 }
 
+// One immutable authorized Target per request. The original exact-index
+// resolver stays unchanged, including old DNS and exact table validation.
+pub fn resolveRequest(routing: RoutePlan, index: int, dnsIndex: int, selection: ?Selection, end: int) -> Target ! tcp.Error {
+    if let chosen = selection {
+        if chosen.policyIndex != 0 {
+            if chosen.policyIndex < 1 || chosen.policyIndex > routing.policies.len() || index != 0 || dnsIndex != 0 {
+                return err(.InvalidArgument)
+            }
+            let rule: &PolicyRule = &routing.policies[chosen.policyIndex - 1]
+            if let candidate = chosen.numeric {
+                if let network = rule.network {
+                    if !route.networkMatches(network, candidate) ||
+                        route.selectPort(rule.ports, candidate.port) == 0 ||
+                        !route.policySafe(routing, candidate, rule.privateAddresses) ||
+                        candidate.upstreamIndex != rule.hop || route.targetIndexOf(routing.targets, candidate) != 0 {
+                        return err(.InvalidArgument)
+                    }
+                    return candidate
+                }
+                return err(.InvalidArgument)
+            }
+            return dns.resolvePolicy(chosen.host, chosen.port, routing, rule, end)
+        }
+    }
+    let selected = try resolve(routing, index, dnsIndex, end)
+    return routing.targets[selected - 1]
+}
+
 pub fn connect(routing: RoutePlan, index: int, dnsIndex: int, end: int) -> Tunnel ! tcp.Error {
     let selected = try resolve(routing, index, dnsIndex, end)
-    return connectResolved(routing, selected, end)
+    return connectResolved(routing, routing.targets[selected - 1], end)
 }
 
 // Same numeric identity already chosen by the authorized resolver. The
 // clear transport must never accept a TLS-marked route.
-pub fn connectResolved(routing: RoutePlan, selected: int, end: int) -> Tunnel ! tcp.Error {
-    if selected < 1 || selected > routing.targets.len() { return err(.InvalidArgument) }
-    let target = routing.targets[selected - 1]
+pub fn connectResolved(routing: RoutePlan, target: Target, end: int) -> Tunnel ! tcp.Error {
     if route.targetTls(routing, target) { return err(.InvalidArgument) }
     if target.port < 1 || target.port > 65535 { return err(.InvalidArgument) }
     if target.ip == 0 {

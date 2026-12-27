@@ -50,6 +50,7 @@ pub struct Decision {
     port: int = 0
     dnsIndex: int = 0
     targetIndex: int = 0
+    selection: ?Selection = none
 }
 
 fn rejection(code: byte) -> Decision { return Decision{code: code} }
@@ -71,7 +72,7 @@ pub fn requestCode(head: []byte, address: []byte, allowed: []int, routing: Route
         // With it, only a complete ASCII hostname plus exact requested port
         // can select an already-authorized numeric target.
         let length = int(address[0])
-        if routing.hostAliases.len() == 0 || length > 253 { return rejection(8) }
+        if (routing.hostAliases.len() == 0 && routing.policies.len() == 0) || length > 253 { return rejection(8) }
         var bytes: Vec[byte] = []
         bytes.reserve(length)
         for i in 1..length + 1 { bytes.push(address[i]) }
@@ -80,7 +81,7 @@ pub fn requestCode(head: []byte, address: []byte, allowed: []int, routing: Route
         let requested = int(address[length + 1]) * 256 + int(address[length + 2])
         let target = route.selectNamed(allowed, routing, host, requested)
         if target.port == 0 { return rejection(2) }
-        return Decision{code: 0, port: target.port, dnsIndex: target.dnsIndex, targetIndex: target.targetIndex}
+        return Decision{code: 0, port: target.port, dnsIndex: target.dnsIndex, targetIndex: target.targetIndex, selection: some(target)}
     }
     if atyp == 4 {
         if !routing.ipv6 { return rejection(8) }
@@ -88,13 +89,13 @@ pub fn requestCode(head: []byte, address: []byte, allowed: []int, routing: Route
         let requested = int(address[16]) * 256 + int(address[17])
         let selected = route.select6(routing, ip, requested)
         if selected.port == 0 { return rejection(2) }
-        return Decision{code: 0, port: selected.port, targetIndex: selected.targetIndex}
+        return Decision{code: 0, port: selected.port, targetIndex: selected.targetIndex, selection: some(selected)}
     }
     if atyp != 1 { return rejection(8) }
     let requested = int(address[4]) * 256 + int(address[5])
     let resolved = route.selectNumeric(allowed, routing, route.wireIp(address, 0), requested)
     if resolved.port == 0 { return rejection(2) }
-    return Decision{code: 0, port: resolved.port, targetIndex: resolved.targetIndex}
+    return Decision{code: 0, port: resolved.port, targetIndex: resolved.targetIndex, selection: some(resolved)}
 }
 
 fn readAddress(client: Stream, atyp: byte, end: int) -> Vec[byte] ! tcp.Error {
@@ -277,7 +278,7 @@ pub fn serveOneWith[P: SocksPolicy](client: Stream, allowed: []int, routing: Rou
 
 // Shared clear-transport success path; a TLS policy can call this for a
 // target it has already resolved without issuing a second DNS query.
-pub fn servePlainResolved(client: Stream, routing: RoutePlan, selected: int, budget: Budget) {
+pub fn servePlainResolved(client: Stream, routing: RoutePlan, selected: Target, budget: Budget) {
     let end = budget.handshakeEnd
     let tunnel = outbound.connectResolved(routing, selected, end) catch _ {
         fail(client, 1)
@@ -297,7 +298,7 @@ pub fn servePlainResolved(client: Stream, routing: RoutePlan, selected: int, bud
 
 pub struct PlainSocks: SocksPolicy {
     fn socks(self, client: Stream, routing: RoutePlan, decision: Decision, budget: Budget) {
-        let selected = outbound.resolve(routing, decision.targetIndex, decision.dnsIndex, budget.handshakeEnd) catch _ {
+        let selected = outbound.resolveRequest(routing, decision.targetIndex, decision.dnsIndex, decision.selection, budget.handshakeEnd) catch _ {
             fail(client, 1)
             return
         }

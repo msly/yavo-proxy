@@ -1,6 +1,6 @@
 # yavo-proxy
 
-一个用普通 Yavo 模块实现的本地 HTTP/1.1 CONNECT、SOCKS5 CONNECT、显式可选普通 HTTP GET/HEAD 和 UDP ASSOCIATE 代理。它只连接**操作者在启动时明确授权的数值端点**。旧 CLI 与 v1 配置仍仅允许 `127.0.0.1`；显式 v2 可选择有限的完整数值 TCP 端点（默认 IPv4:port；另需 `ipv6:true` 才允许 `[IPv6]:port`，包括操作者明确许可的非回环端点），逐端点选择 direct 或受信本机 SOCKS5 上游。监听默认 `127.0.0.1`，显式 IPv6 模式可选仅 `::1`，没有任意目标、通配监听或默认外连。支持显式入站用户名/密码认证（HTTP Basic 或 SOCKS5 USER/PASS），默认关闭。静态名称别名不查 DNS；可选择受信本机 DNS-over-TCP 解析器，在该名称的预授权数值地址集合内确认并选择目标。Linux 私有网络命名空间中已验证显式文档地址的实际 TCP 连接；真实外部网络部署没有验证，见下文。
+一个用普通 Yavo 模块实现的本地 HTTP/1.1 CONNECT、SOCKS5 CONNECT、显式可选普通 HTTP GET/HEAD 和 UDP ASSOCIATE 代理。它只连接**操作者明确授权的数值端点**，或显式新 v2 独立目标政策允许的请求级数值端点。旧 CLI 与 v1 配置仍仅允许 `127.0.0.1`；显式 v2 可选择有限的完整数值 TCP 端点（默认 IPv4:port；另需 `ipv6:true` 才允许 `[IPv6]:port`，包括操作者明确许可的非回环端点），逐端点选择 direct 或明确配置的受信 SOCKS5 上游（远端数值地址需额外 opt-in）。监听默认 `127.0.0.1`，显式 IPv6 模式可选仅 `::1`，没有默认任意目标、通配监听或默认外连；广泛目标政策必须明确配置。支持显式入站用户名/密码认证（HTTP Basic 或 SOCKS5 USER/PASS），默认关闭。静态名称别名不查 DNS；可选择受信本机 DNS-over-TCP 解析器，在该名称的预授权数值地址集合内确认并选择目标。Linux 私有网络命名空间中已验证显式文档地址的实际 TCP 连接；真实外部网络部署没有验证，见下文。
 
 普通入口固定 Yavo 网络基础库 `bd761b564bec48729dc22a3157fea4eb7ac9fa0b`（NET07/08，已合入该主仓）；独立 TLS 入口固定实验 native/owned-service 编译器 `b7e01db6b9073e357d2748c4cd9adc7e1e8b2912`（NET13R1，非正式发行 API）。已发布的 `v0.7.0-rc.3` 不含这些新接口。实际验收环境为 Linux x86-64；Python、curl 与 OpenSSL 开发依赖是构建/测试工具，并非普通代理运行所需。
 
@@ -41,8 +41,8 @@ pthread 实现并入 libc）；构建、打包、解包均核对，不允许其�
 | HTTP CONNECT / SOCKS5 CONNECT、HTTPS 透传 | 支持 | 支持，经 direct、普通 SOCKS5 或实际验证的 TLS-SOCKS5 上游 |
 | HTTP 普通代理 | 显式 GET/HEAD、单请求、有限流式响应 | 混合入口支持 direct/普通 SOCKS5 路由；TLS 上游拒绝 |
 | 入站 | 单入口或显式 v2 1..3 个具名、http/socks5/mixed，本机 IPv4/IPv6 | 混合入口同左；旧 TLS 单上游命令仅单入口 |
-| 数值目标及路由 | IPv4/IPv6 精确白名单、direct 或显式 v2 的 1..4 个具名受信本机 SOCKS5 上游（逐目标唯一选择） | 混合入口另支持各自 CA/名称的 TLS-SOCKS5 出站；旧单上游命令保持原合同 |
-| 名称授权 | 静态完整 authority；受控本机 DNS-over-TCP A/AAAA 分别显式选择、全答复白名单 | 同一授权与 DNS 逻辑，无隐式回退 |
+| 数值目标及路由 | IPv4/IPv6 精确白名单、direct 或显式 v2 的 1..4 个具名受信 SOCKS5 上游（逐目标唯一选择） | 混合入口另支持各自 CA/名称的 TLS-SOCKS5 出站；旧单上游命令保持原合同 |
+| 名称授权 | 静态完整 authority；受控本机 DNS-over-TCP A/AAAA 分别显式选择、全答复白名单；新独立目标政策支持有界同帧CNAME | 同一授权与 DNS 逻辑，无隐式回退 |
 | 入站认证 | 可选 HTTP Basic/SOCKS5 USER/PASS，本机明文 | 同 |
 | SOCKS5 UDP | v1 IPv4；v2 显式同族 direct 回环子集；独立 SOCKS5 入口另有严格 `udpExternal` 非回环数值直连子集，需指定实际本机源地址 | 混合入口仍只支持原回环子集；TLS 上游及旧单上游命令拒绝 |
 | TLS | 不透明 HTTPS 透传，代理不做 TLS 终结 | OpenSSL 3 验证 CA/DNS SAN，外层 TLS1.2/1.3；不做 MITM 或客户端入站 TLS |
@@ -669,3 +669,10 @@ RFC1929 口令，即使目的应用使用 HTTPS。见
 [脱敏配置](configs/remote-upstream.example.json) 和
 [日用步骤](QUICKSTART.md)，`--check-config FILE` 只离线检查
 （TLS 产品额外检查 CA 文件），不会访问任何服务。
+
+### 显式日用目标政策
+P35 的 `targetPolicy` 是与仅路由既有授权目标的 `routeRules` 分离的
+版本2新许可。见 [实际配置与限制](QUICKSTART.md#日常-tcp-目标政策显式-v2p35)
+和 [离线预检示例](configs/target-policy.json)。请求级DNS支持完整有界CNAME链，
+所有最终地址按用户指定CIDR和端口校验后仅选择一次。旧精确白名单、
+静态/DNS别名和TUN/UDP合同不扩大。

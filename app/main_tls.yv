@@ -29,12 +29,10 @@ fn secureConnect(encoded: []byte, routing: RoutePlan, index: int, dnsIndex: int,
     // TLS-wrapped upstream. No direct or plaintext retry, even on TLS error.
     if routing.namedUpstreams || hop != routing.upstreamPort || hop < 1 || hop > 65535 ||
         route.targetIndex(routing.targets, route.loopbackIp(), hop) != 0 { return err(.InvalidArgument) }
-    return openSecure(encoded, routing, selected, end)
+    return openSecure(encoded, routing, target, end)
 }
 
-fn openSecure(encoded: []byte, routing: RoutePlan, selected: int, end: int) -> SecureTunnel ! tcp.Error {
-    if selected < 1 || selected > routing.targets.len() { return err(.InvalidArgument) }
-    let target = routing.targets[selected - 1]
+fn openSecure(encoded: []byte, routing: RoutePlan, target: Target, end: int) -> SecureTunnel ! tcp.Error {
     let hop = route.hopPort(routing, target)
     if hop < 1 || hop > 65535 || route.targetIndex(routing.targets, route.loopbackIp(), hop) != 0 {
         return err(.InvalidArgument)
@@ -122,11 +120,11 @@ struct MixedPolicy: HttpPolicy + SocksPolicy {
 
     fn http(self, client: Stream, routing: RoutePlan, decision: protocol.Decision, early: []byte,
         budget: Budget, forwardEnabled: bool) {
-        let selected = outbound.resolve(routing, decision.targetIndex, decision.dnsIndex, budget.handshakeEnd) catch e {
+        let selected = outbound.resolveRequest(routing, decision.targetIndex, decision.dnsIndex, decision.selection, budget.handshakeEnd) catch e {
             session.reject(client, session.gatewayError(e), forwardEnabled)
             return
         }
-        let target = routing.targets[selected - 1]
+        let target = selected
         if !route.targetTls(routing, target) {
             session.servePlainResolved(client, routing, selected, decision, early, budget, forwardEnabled)
             return
@@ -150,11 +148,11 @@ struct MixedPolicy: HttpPolicy + SocksPolicy {
     }
 
     fn socks(self, client: Stream, routing: RoutePlan, decision: socks5.Decision, budget: Budget) {
-        let selected = outbound.resolve(routing, decision.targetIndex, decision.dnsIndex, budget.handshakeEnd) catch _ {
+        let selected = outbound.resolveRequest(routing, decision.targetIndex, decision.dnsIndex, decision.selection, budget.handshakeEnd) catch _ {
             socks5.fail(client, 1)
             return
         }
-        let target = routing.targets[selected - 1]
+        let target = selected
         if !route.targetTls(routing, target) {
             socks5.servePlainResolved(client, routing, selected, budget)
             return
@@ -345,7 +343,7 @@ fn run() -> int {
         eprintln("TLS upstream does not support multiple inbounds")
         return 2
     }
-    if settings.routing.namedUpstreams {
+    if settings.routing.namedUpstreams || settings.routing.policies.len() != 0 {
         eprintln("TLS upstream does not support named multiple outbounds")
         return 2
     }

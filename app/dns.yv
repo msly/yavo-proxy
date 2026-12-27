@@ -135,6 +135,19 @@ pub fn confirmed(q: []byte, response: []byte) -> bool {
     return selectAddress(q, response, allowed) != 0
 }
 
+fn exchange(req: []byte, resolverPort: int, end: int, limit: int) -> Vec[byte] ! tcp.Error {
+    let resolver = try net.connect(Endpoint{ip: "127.0.0.1".toString(), port: resolverPort}, try relay.remaining(end))
+    let peer = try net.peerEndpoint(resolver)
+    if peer.ip != "127.0.0.1" || peer.port != resolverPort { return err(.InvalidArgument) }
+    var frame: Vec[byte] = [byte(req.len() / 256), byte(req.len() % 256)]
+    for b in req { frame.push(b) }
+    try net.write(resolver, frame, try relay.remaining(end))
+    let prefix = try relay.readExact(resolver, 2, end)
+    let size = wire16(prefix, 0)
+    if size < 12 || size > limit { return err(.InvalidArgument) }
+    return relay.readExact(resolver, size, end)
+}
+
 // One absolute deadline capped by both the resolver's configured budget and
 // the original connection handshake. Short reads never renew either budget.
 // The owned stream drops on every return, before the caller dials the target.
@@ -148,16 +161,7 @@ pub fn resolveTargets(host: str, allowed: []Target, family6: bool, resolverPort:
     var kind = 1
     if family6 { kind = 28 }
     let req = try queryType(host, kind)
-    let resolver = try net.connect(Endpoint{ip: "127.0.0.1".toString(), port: resolverPort}, try relay.remaining(end))
-    let peer = try net.peerEndpoint(resolver)
-    if peer.ip != "127.0.0.1" || peer.port != resolverPort { return err(.InvalidArgument) }
-    var frame: Vec[byte] = [byte(req.len() / 256), byte(req.len() % 256)]
-    for b in req { frame.push(b) }
-    try net.write(resolver, frame, try relay.remaining(end))
-    let prefix = try relay.readExact(resolver, 2, end)
-    let size = wire16(prefix, 0)
-    if size < 12 || size > 512 { return err(.InvalidArgument) }
-    let reply = try relay.readExact(resolver, size, end)
+    let reply = try exchange(req, resolverPort, end, 512)
     let selected = selectTarget(req, reply, allowed, family6)
     if selected == 0 { return err(.InvalidArgument) }
     let _ = try relay.remaining(end)
@@ -171,4 +175,166 @@ pub fn resolveAllowed(host: str, allowed: []int, resolverPort: int, timeoutMs: i
     for ip in allowed { targets.push(Target{ip: ip}) }
     let selected = try resolveTargets(host, targets, false, resolverPort, timeoutMs, handshakeEnd)
     return targets[selected - 1].ip
+}
+
+
+// Dynamic policy DNS has its own strict, bounded response decoder. Old
+// exact-table DNS keeps the original parser and 512-byte contract.
+// Compression can point only backwards to an already parsed name boundary.
+// No arbitrary pointer traversal, cyclic alias chain, or second resolution.
+struct Name {
+    text: String
+    after: int
+}
+
+fn remembered(offsets: []int, at: int) -> bool {
+    for offset in offsets { if offset == at { return true } }
+    return false
+}
+
+fn readName(bytes: []byte, start: int, offsets: inout Vec[int]) -> ?Name {
+    var pos = start
+    var after = -1
+    var pointers = 0
+    var out: Vec[byte] = []
+    loop {
+        if pos < 12 || pos >= bytes.len() { return none }
+        let n = int(bytes[pos])
+        if n >= 192 {
+            if bytes.len() - pos < 2 { return none }
+            let to = (n - 192) * 256 + int(bytes[pos + 1])
+            if to >= pos || !remembered(offsets, to) || pointers == 16 { return none }
+            if after < 0 { after = pos + 2 }
+            if !remembered(offsets, pos) { offsets.push(pos) }
+            pointers += 1
+            pos = to
+            continue
+        }
+        if n > 63 || bytes.len() - pos - 1 < n { return none }
+        if !remembered(offsets, pos) { offsets.push(pos) }
+        if n == 0 {
+            if after < 0 { after = pos + 1 }
+            let text = String.fromUtf8(out) catch _ { return none }
+            if !route.validHostname(text) { return none }
+            return some(Name{text: text, after: after})
+        }
+        if out.len() != 0 { out.push(46) }
+        if out.len() > 253 - n { return none }
+        for i in pos + 1..pos + n + 1 { out.push(fold(bytes[i])) }
+        pos += n + 1
+    }
+}
+
+struct Answer {
+    owner: String
+    alias: String = ""
+    address: ?Target = none
+}
+
+fn policyResponse(q: []byte, response: []byte, plan: RoutePlan, rule: PolicyRule, host: str, port: int) -> ?Target {
+    if q.len() < 18 || q.len() > 271 || response.len() < q.len() || response.len() > 4096 ||
+        rule.answers.len() == 0 { return none }
+    let family6 = rule.answers[0].kind == 6
+    var kind = 1
+    var width = 4
+    if family6 {
+        kind = 28
+        width = 16
+    }
+    if wire16(q, q.len() - 4) != kind || wire16(q, q.len() - 2) != 1 ||
+        wire16(response, 0) != wire16(q, 0) { return none }
+    if (response[2] != 129 && response[2] != 133) ||
+        (response[3] != 0 && response[3] != 128) { return none }
+    let count = wire16(response, 6)
+    if wire16(response, 4) != 1 || count < 1 || count > 32 ||
+        wire16(response, 8) != 0 || wire16(response, 10) != 0 ||
+        !sameName(response, 12, q[12..q.len()]) { return none }
+    var offsets: Vec[int] = []
+    let question = readName(response, 12, &offsets) ?? return none
+    if question.after != q.len() - 4 || !route.sameAscii(question.text, host) { return none }
+    var at = q.len()
+    var answers: Vec[Answer] = []
+    for i in 0..count {
+        let owner = readName(response, at, &offsets) ?? return none
+        at = owner.after
+        if response.len() - at < 10 || wire16(response, at + 2) != 1 { return none }
+        let size = wire16(response, at + 8)
+        let rrtype = wire16(response, at)
+        at += 10
+        if size < 1 || size > response.len() - at { return none }
+        var answer = Answer{owner: owner.text.clone()}
+        if rrtype == 5 {
+            let cname = readName(response, at, &offsets) ?? return none
+            if cname.after != at + size { return none }
+            answer.alias = cname.text.clone()
+        } else {
+            if rrtype != kind || size != width { return none }
+            var candidate = Target{ip: route.wireIp(response, at), port: port}
+            if family6 {
+                let ip = ip6.wire(response, at) ?? return none
+                candidate = route.target6(ip, port)
+            } else if !route.validIp(candidate.ip) { return none }
+            // All addresses (including extraneous records) must be safe;
+            // the complete chain below additionally rejects unrelated RRs.
+            let authorized = route.policyAnswer(plan, rule, candidate) ?? return none
+            answer.address = some(authorized)
+        }
+        at += size
+        answers.push(answer)
+    }
+    if at != response.len() { return none }
+
+    var current = host.toString()
+    var visited: Vec[String] = []
+    var consumed = 0
+    loop {
+        for name in &visited { if route.sameAscii(name, current) { return none } }
+        if visited.len() > 8 { return none }
+        visited.push(current.clone())
+        var alias = String{}
+        var first: ?Target = none
+        var haveAddress = false
+        var matches = 0
+        for i in 0..answers.len() {
+            let item: &Answer = &answers[i]
+            if !route.sameAscii(item.owner, current) { continue }
+            matches += 1
+            if item.alias.len() != 0 {
+                if alias.len() != 0 { return none }
+                alias = item.alias.clone()
+            } else if let address = item.address {
+                if !haveAddress {
+                    first = some(address)
+                    haveAddress = true
+                }
+            } else { return none }
+        }
+        consumed += matches
+        if alias.len() != 0 {
+            if matches != 1 || consumed >= answers.len() { return none }
+            current = alias
+            continue
+        }
+        if consumed != answers.len() { return none }
+        return first
+    }
+}
+
+// A single DNS-over-TCP request, one total budget, at most eight CNAME
+// links and 32 complete answer records. No secondary DNS query or route
+// selection; the original authority's policy controls every final address.
+pub fn resolvePolicy(host: str, port: int, plan: RoutePlan, rule: PolicyRule, handshakeEnd: int) -> Target ! tcp.Error {
+    if !route.suffixMatches(host, rule) || route.selectPort(rule.ports, port) == 0 ||
+        rule.answers.len() == 0 || plan.dnsPort < 1 || plan.dnsPort > 65535 ||
+        plan.dnsTimeoutMs < 1 || plan.dnsTimeoutMs > 60000 { return err(.InvalidArgument) }
+    var end = handshakeEnd
+    let localEnd = tcp.nowMs() + plan.dnsTimeoutMs
+    if localEnd < end { end = localEnd }
+    var kind = 1
+    if rule.answers[0].kind == 6 { kind = 28 }
+    let req = try queryType(host, kind)
+    let response = try exchange(req, plan.dnsPort, end, 4096)
+    let selected = policyResponse(req, response, plan, rule, host, port) ?? return err(.InvalidArgument)
+    let _ = try relay.remaining(end)
+    return selected
 }

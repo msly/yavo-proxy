@@ -13,8 +13,8 @@ use Digest::SHA qw(sha256_hex);
 use Time::HiRes qw(time sleep);
 use Cwd qw(abs_path);
 use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC);
-my ($host_net,$host_user,$ordinary,$tls)=@ARGV;
-die "arguments\n" unless @ARGV==4 && $ordinary=~m{^/} && $tls=~m{^/}
+my ($host_net,$host_user,$ordinary,$tls,$policy_mode)=@ARGV;
+die "arguments\n" unless (@ARGV==4 || (@ARGV==5 && $policy_mode eq '--target-policy')) && $ordinary=~m{^/} && $tls=~m{^/}
     && -f $ordinary && -x $ordinary && !-l $ordinary && -f $tls && -x $tls && !-l $tls;
 my $here=readlink('/proc/self/ns/net');my $user=readlink('/proc/self/ns/user');
 my $parent=readlink('/proc/'.getppid().'/ns/net');
@@ -78,7 +78,7 @@ my $name='p34-fixture-user';my $secret='p34-fixture-secret';
 my $auth_packet=pack('CC',1,length $name).$name.pack('C',length $secret).$secret;
 my @results;
 sub scenario{
-    my($label,$version,$hop_ip,$target_ip,$action)=@_;
+    my($label,$version,$hop_ip,$target_ip,$action,$policy_kind)=@_;
     my $origin=listener($target_ip);
     my $target_port=$origin->sockport;my $target=authority($target_ip,$target_port);
     my $hop=listener($hop_ip);my $hop_port=$hop->sockport;
@@ -91,9 +91,24 @@ sub scenario{
     }
     my $entry={name=>'chosen',ip=>$hop_ip,port=>0+$hop_port,remote=>JSON::PP::true,username=>$name,password=>$secret};
     if($version){$entry->{tlsName}=($action eq 'wrong-name'?'wrong.p34.test':'remote.p34.test');$entry->{tlsCa}=($action eq 'wrong-ca'?'wrong.pem':'good.pem')}
-    open my $policy,'>',"$label.json" or die $!;
-    print $policy encode_json({version=>2,protocol=>'http',listenPort=>0,timeoutMs=>6000,ipv6=>JSON::PP::true,
-       targets=>[$target],routes=>{$target=>'chosen'},socks5Upstreams=>[$entry]});close $policy or die $!;
+    my $config={version=>2,protocol=>'http',listenPort=>0,timeoutMs=>6000,ipv6=>JSON::PP::true,
+       targets=>[$target],routes=>{$target=>'chosen'},socks5Upstreams=>[$entry]};
+    my $resolver;my $front_target=$target;
+    if(defined $policy_kind){
+        delete $config->{targets};delete $config->{routes};
+        my $cidr=$target_ip.(index($target_ip,':')>=0?'/128':'/32');
+        my $rule={ports=>[0+$target_port],outbound=>'chosen'};
+        if($policy_kind eq 'numeric'){$rule->{cidr}=$cidr}
+        else{
+            $rule->{domainSuffix}='apps.p35.test';$rule->{answerCidrs}=[$cidr];
+            for(1..8){$resolver=listener('127.0.0.1');last if $resolver->sockport!=$hop_port;close $resolver;undef $resolver}
+            must(defined($resolver),"distinct private resolver port");
+            $config->{dnsResolver}={ip=>'127.0.0.1',port=>0+$resolver->sockport,timeoutMs=>1000};
+            $front_target="www.apps.p35.test:$target_port";
+        }
+        $config->{targetPolicy}=[$rule];
+    }
+    open my $policy,'>',"$label.json" or die $!;print $policy encode_json($config);close $policy or die $!;
     my $binary=$version?$tls:$ordinary;
     my $pre=process("$label-pre.stderr",$binary,'--check-config',"$label.json");
     close $pre->{in};must(line($pre->{out}) eq "config=ok\n","offline preflight");must(finish($pre,undef)==0&&!length(slurp($pre->{log})),"offline preflight exit");close $pre->{out};
@@ -101,9 +116,32 @@ sub scenario{
     close $proxy->{in};my $r=line($proxy->{out});must($r=~/^listen=127\.0\.0\.1:([1-9][0-9]*)\n$/,"readiness");
     my $front_port=$1;my $fds=fdcount($proxy->{pid});
     my $front=connect_at('127.0.0.1',$front_port);
-    tx($front,"CONNECT $target HTTP/1.1\r\nHost: $target\r\n\r\n");
+    tx($front,"CONNECT $front_target HTTP/1.1\r\nHost: $front_target\r\n\r\n");
+    if(defined $resolver){
+        ready($resolver,'r');my $dns=$resolver->accept;must($dns,"actual DNS accept");cloexec($dns);
+        my $length=unpack('n',exact($dns,2));must($length>=18&&$length<=271,"bounded DNS request");
+        my $q=exact($dns,$length);my $six=index($target_ip,':')>=0;my $kind=$six?28:1;
+        my $qname=pack('C',3).'www'.pack('C',4).'apps'.pack('C',3).'p35'.pack('C',4).'test'."\0";
+        must(substr($q,2,10) eq pack('n5',256,1,0,0,0)&&substr($q,12) eq $qname.pack('nn',$kind,1),"exact authorized qname/type");
+        my $alias=pack('C',9).'canonical'.pack('C',3).'p35'.pack('C',4).'test'."\0";
+        my $rr1=pack('n',0xc00c).pack('nnNn',5,1,30,length $alias).$alias;
+        my $rdata=inet_pton($six?AF_INET6:AF_INET,$action eq 'wrong-answer'?$hop_ip:$target_ip);
+        my $rr2=pack('n',0xc000+length($q)+12).pack('nnNn',$kind,1,30,length $rdata).$rdata;
+        my $r=substr($q,0,2).pack('n5',0x8180,1,2,0,0).substr($q,12).$rr1.$rr2;
+        tx($dns,pack('n',length($r)).$r);ready($dns,'r');my $n=sysread($dns,my $x,1);
+        must(defined($n)&&$n==0,"DNS closed before dialing");close $dns;close $resolver;
+        if($action eq 'wrong-answer'){
+            must(!$version && head($front)=~/^HTTP\/1\.1 502 /,"outside answer CIDR refused");
+            close $front;must(!IO::Select->new($hop,$origin)->can_read(.15),"denied answer reached hop/origin");
+            my $after=returned($proxy->{pid},$fds);must(finish($proxy,'TERM')==15,"owned proxy termination");
+            must(!length(slurp($proxy->{log})),"proxy diagnostics");close $proxy->{out};close $hop;close $origin;
+            push @results,{label=>$label,target=>$target_ip,policy=>$policy_kind,zero_target=>JSON::PP::true,no_fallback=>JSON::PP::true,fd_after=>$after,fd_expected=>$fds};
+            return;
+        }
+    }
     if(!$version){ready($hop,'r');my $wire=$hop->accept;must($wire,"actual remote upstream accept");cloexec($wire);$wire_in=$wire_out=$wire}
     my $res={label=>$label,upstream=>$hop_ip,target=>$target_ip,transport=>$version?"TLS1.$version":"clear",no_fallback=>JSON::PP::true};
+    if(defined $policy_kind){$res->{policy}=$policy_kind}
     if($action eq 'wrong-ca'||$action eq 'wrong-name'){
         must(head($front)=~/^HTTP\/1\.1 502 /,"TLS trust refusal");
         close $front;close $wire_in;my $st=finish($serv,undef);
@@ -148,6 +186,16 @@ sub scenario{
     close $proxy->{out};close $wire_out if $version;close $hop if !$version;close $origin;
     $res->{fd_after}=$after;$res->{fd_expected}=$fds;push @results,$res;
 }
+if(defined $policy_mode){
+    scenario("policy-numeric4",0,$doc[0],$doc[1],"success","numeric");
+    scenario("policy-numeric6",0,$doc[2],$doc[3],"success","numeric");
+    scenario("policy-cname4",0,$doc[0],$doc[1],"success","dns");
+    scenario("policy-cname6",0,$doc[2],$doc[3],"success","dns");
+    scenario("policy-tls12",2,$doc[0],$doc[1],"success","dns");
+    scenario("policy-tls13",3,$doc[2],$doc[3],"success","dns");
+    scenario("policy-wrong-answer4",0,$doc[0],$doc[1],"wrong-answer","dns");
+    scenario("policy-wrong-answer6",0,$doc[2],$doc[3],"wrong-answer","dns");
+}else{
 scenario("plain4",0,$doc[0],$doc[1],"success");
 scenario("plain6",0,$doc[2],$doc[3],"success");
 scenario("plain-wrong-password",0,$doc[0],$doc[1],"wrong-password");
@@ -156,5 +204,6 @@ scenario("tls13",3,$doc[2],$doc[3],"success");
 scenario("tls-wrong-ca",3,$doc[0],$doc[1],"wrong-ca");
 scenario("tls-wrong-name",2,$doc[0],$doc[1],"wrong-name");
 scenario("tls-wrong-password",3,$doc[0],$doc[1],"wrong-password");
+}
 print encode_json({status=>'passed',checks=>scalar @results,ordinary_sha256=>sha256_hex(slurp($ordinary)),tls_sha256=>sha256_hex(slurp($tls)),
     namespace=>{only_interface=>'lo',no_default_route=>JSON::PP::true,namespace_different_from_parent=>JSON::PP::true,addresses=>\@doc},results=>\@results}),"\n";

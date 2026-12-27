@@ -292,3 +292,45 @@ yavo-proxy-tls --config proxy.json
 - 当前仍需明确写出每个授权目标数值 endpoint（或旧显式静态/DNS
   名称授权）。不支持任意目标、订阅导入、HTTP CONNECT 出站、通用 DNS，
   不改宿主路由。TUN 模式继续使用现有安全隔离方式，未扩大 UDP 授权。
+
+## 日常 TCP 目标政策（显式 v2，P35）
+
+旧 `targets` / `routes` / `routeRules` 仍是精确授权，优先于新政策；
+没有 `targetPolicy` 的配置完全保持旧行为。新政策是单独、明确的操作者授权，
+最多16条，每条1..16个明确端口，依声明顺序第一条匹配，失败即结束，不尝试后续条目。
+相同网络/域后缀的端口交集为冲突，互不相交的端口可选不同出站。网段需规范且已掩码；
+域后缀必须完整ASCII多标签（不含前/后导点、Unicode、IDNA），`*` 是**明确**全部规范域名授权。
+每个域政策必须给出同一地址族的1..16个 `answerCidrs`；IPv6另需 `ipv6:true`。
+DNS A / AAAA 按该族选择，不自动跨族、搜索或回退。配置可不含 `targets` /
+`routes`，若有精确目标则仍必须给它们原来的路由。
+
+随普通包附 `config-target-policy.json` 为仅文档网段的示例，不是远端服务。
+先复制到私有目录，明确配置自己信任的本机 DNS-over-TCP 服务；
+`--check-config` 不拨号。要允许实际日常浏览，可自行选择例如：
+
+    "targetPolicy": [
+      {"cidr":"0.0.0.0/0","ports":[80,443],"outbound":"direct"},
+      {"domainSuffix":"*","ports":[80,443],"answerCidrs":["0.0.0.0/0"],"outbound":"direct"}
+    ]
+
+这意味着显式授权广泛数值/域名的 HTTP/S TCP 目的地址，**不是默认配置**；
+可改窄网段、域后缀或具名出口，按需要使用入口认证和私有配置。新政策总是拒绝
+固定前端127.0.0.1或::1、IPv4链路本地、非法/未指定/组播及精确已配置上游；
+默认另拒绝IPv4 RFC1918、127/8、100.64/10及IPv6 ULA，
+需明确 `"privateAddresses":true` 才允许其余符合授权的私有范围。
+旧精确授权仍可访问自己明确配置的本机服务。任何 DNS 答复都必须完整验证，
+若一个地址不在政策范围、与现有精确端点出口冲突、无效或解析失败，整个请求失败。
+一个请求只选择一个不可变数值目的端点，绝不再次解析、改出口或明文回退。
+
+域政策复用显式可信 **127.0.0.1** DNS TCP 服务（填写 `dnsResolver` 的
+ip/port/timeoutMs），不发现系统DNS、不把用户授权域名用作上游服务器的bootstrap。
+每次一个 TCP 查询、共同握手期限，至4096字节、32个回答、至8个完整CNAME链环节，
+解析只允许已读名称边界的向后压缩指针。支持同帧完整CNAME→A/AAAA，
+拒绝循环、跨族/无终点/无关/混合未授权答案；不发第二个追踪查询，不接受
+authority/additional、DNSSEC、EDNS、UDP 或缓存，需受信递归解析器返回完整最终答案。
+不是通用解析器。
+
+目前政策仅用于 HTTP CONNECT、SOCKS5 CONNECT，以及已有 opt-in 的单请求
+普通HTTP GET/HEAD direct/明文SOCKS 路径。TLS-SOCKS5出站仍不支持非CONNECT HTTP；
+TLS上游CA/SNI和认证合同不变。旧UDP仅精确子集；TUN入口明确拒绝 `targetPolicy`，
+不生成宽泛系统路由。监听仍只能本机环回；不提供公共中继，不声称所有sing-box协议。

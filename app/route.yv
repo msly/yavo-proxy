@@ -307,6 +307,88 @@ pub fn targetTls(plan: RoutePlan, target: Target) -> bool {
 // Both config versions normalize to the same exact endpoint table. The
 // old per-port projection is retained only for the v1 compatibility tests;
 // actual TCP routing never uses it. V2 UDP selects an explicit direct subset.
+pub struct Network {
+    kind: int
+    prefix: int
+    ip: int = 0
+    address: Ip6
+}
+
+fn scale(bits: int) -> int {
+    var n = 1
+    for i in 0..bits { n = n * 2 }
+    return n
+}
+
+// Divide unsigned 32-bit words by 2^(32-prefix); never shift by 32
+// or form a 128-bit integer. All arithmetic fits Yavo's signed wide int.
+fn wordMatches(a: int, b: int, prefix: int) -> bool {
+    let step = scale(32 - prefix)
+    return a / step == b / step
+}
+
+fn networkWord(word: int, prefix: int) -> bool {
+    return word % scale(32 - prefix) == 0
+}
+
+fn prefixWord(left: int) -> int {
+    if left < 0 { return 0 }
+    if left > 32 { return 32 }
+    return left
+}
+
+fn validNetwork6(address: Ip6, prefix: int) -> bool {
+    return networkWord(address.a, prefixWord(prefix)) &&
+        networkWord(address.b, prefixWord(prefix - 32)) &&
+        networkWord(address.c, prefixWord(prefix - 64)) &&
+        networkWord(address.d, prefixWord(prefix - 96))
+}
+
+pub fn network(text: str, allow6: bool) -> ?Network {
+    let slash = text.find("/") ?? return none
+    if slash == 0 || slash == text.len() - 1 { return none }
+    let network = text[0..slash]
+    let prefix = decimal(text[slash + 1..text.len()])
+    if network.contains(":") {
+        if !allow6 || prefix < 0 || prefix > 128 { return none }
+        let address = ip6.parseAddressBits(network) ?? return none
+        // One canonical config spelling and an already masked network.
+        if ip6.text(address) != network || !validNetwork6(address, prefix) { return none }
+        return Network{kind: 6, prefix: prefix, address: address}
+    }
+    if prefix < 0 || prefix > 32 { return none }
+    let ip = ipv4AddressBits(network) ?? return none
+    if !networkWord(ip, prefix) { return none }
+    return Network{kind: 4, prefix: prefix, ip: ip, address: Ip6{}}
+}
+
+pub fn networkMatches(rule: Network, target: Target) -> bool {
+    if rule.kind == 4 {
+        return target.ip != 0 && wordMatches(rule.ip, target.ip, rule.prefix)
+    }
+    if rule.kind != 6 || target.ip != 0 { return false }
+    let address = address6(target)
+    return wordMatches(rule.address.a, address.a, prefixWord(rule.prefix)) &&
+        wordMatches(rule.address.b, address.b, prefixWord(rule.prefix - 32)) &&
+        wordMatches(rule.address.c, address.c, prefixWord(rule.prefix - 64)) &&
+        wordMatches(rule.address.d, address.d, prefixWord(rule.prefix - 96))
+}
+
+pub fn matchesSuffix(host: str, suffix: str) -> bool {
+    if host.len() < suffix.len() { return false }
+    let start = host.len() - suffix.len()
+    return (start == 0 || host[start - 1] == '.') && sameAscii(host[start..host.len()], suffix)
+}
+
+pub struct PolicyRule {
+    network: ?Network = none
+    suffix: String = ""
+    ports: Vec[int]
+    hop: int
+    privateAddresses: bool = false
+    answers: Vec[Network] = []
+}
+
 pub struct RoutePlan {
     targets: Vec[Target] = []
     multiAddress: bool = false
@@ -322,6 +404,8 @@ pub struct RoutePlan {
     dnsTimeoutMs: int = 0
     udpTargets: Vec[Target] = []
     udpExternalSource: String = ""
+    // Explicit TCP policy only. Never inserted into the exact table.
+    policies: Vec[PolicyRule] = []
 }
 
 // Exact spelling selects the one explicitly configured label. A zero index
@@ -361,6 +445,81 @@ pub struct Selection {
     port: int = 0
     targetIndex: int = 0
     dnsIndex: int = 0
+    policyIndex: int = 0
+    numeric: ?Target = none
+    host: String = ""
+}
+
+// No dynamically selected endpoint can recursively hit either fixed
+// loopback listener (even port 0), a resolver, or a configured upstream.
+// Other private destinations require a deliberate extra policy opt-in.
+pub fn policySafe(plan: RoutePlan, target: Target, allowPrivate: bool) -> bool {
+    if target.port < 1 || target.port > 65535 { return false }
+    if target.ip == 0 {
+        let address = address6(target)
+        if !plan.ipv6 || !ip6.valid(address) || ip6.same(address, ip6.loopback()) { return false }
+        if !allowPrivate && address.a / 33554432 == 126 { return false } // fc00::/7
+    } else {
+        if !validIp(target.ip) || target.ip == loopbackIp() { return false }
+        let first = target.ip / 16777216
+        let second = target.ip / 65536 % 256
+        if first == 169 && second == 254 { return false }
+        if !allowPrivate && (first == 10 || first == 127 ||
+            (first == 172 && second >= 16 && second <= 31) ||
+            (first == 192 && second == 168) ||
+            (first == 100 && second >= 64 && second <= 127)) { return false }
+    }
+    for j in 0..plan.upstreams.len() {
+        let other = upstreamEndpoint(plan.upstreams[j])
+        if sameEndpoint(target, other) { return false }
+    }
+    return true
+}
+
+pub fn sameEndpoint(left: Target, right: Target) -> bool {
+    if left.port != right.port || left.ip != right.ip { return false }
+    return left.ip != 0 || ip6.same(address6(left), address6(right))
+}
+
+pub fn withPolicyHop(target: Target, hop: int) -> Target {
+    var out = target
+    out.chained = hop != 0
+    out.upstreamIndex = hop
+    return out
+}
+
+pub fn suffixMatches(host: str, rule: PolicyRule) -> bool {
+    return rule.suffix.len() != 0 && validHostname(host) &&
+        (rule.suffix == "*" || matchesSuffix(host, rule.suffix))
+}
+
+// Exact authorization retains its existing route. A policy DNS result
+// cannot silently route the same endpoint through a different outbound.
+pub fn policyAnswer(plan: RoutePlan, rule: PolicyRule, candidate: Target) -> ?Target {
+    if !policySafe(plan, candidate, rule.privateAddresses) ||
+        selectPort(rule.ports, candidate.port) == 0 ||
+        rule.hop < 0 || rule.hop > plan.upstreams.len() { return none }
+    var accepted = false
+    for j in 0..rule.answers.len() {
+        if networkMatches(rule.answers[j], candidate) { accepted = true }
+    }
+    if !accepted { return none }
+    let exact = targetIndexOf(plan.targets, candidate)
+    if exact != 0 && plan.targets[exact - 1].upstreamIndex != rule.hop { return none }
+    return some(withPolicyHop(candidate, rule.hop))
+}
+
+fn selectPolicyNumeric(plan: RoutePlan, target: Target) -> Selection {
+    for i in 0..plan.policies.len() {
+        let rule: &PolicyRule = &plan.policies[i]
+        if let network = rule.network {
+            if networkMatches(network, target) && selectPort(rule.ports, target.port) != 0 {
+                if !policySafe(plan, target, rule.privateAddresses) { return Selection{} }
+                return Selection{port: target.port, policyIndex: i + 1, numeric: some(withPolicyHop(target, rule.hop))}
+            }
+        }
+    }
+    return Selection{}
 }
 
 pub fn selectNumeric(allowed: []int, plan: RoutePlan, ip: int, port: int) -> Selection {
@@ -373,13 +532,13 @@ pub fn selectNumeric(allowed: []int, plan: RoutePlan, ip: int, port: int) -> Sel
     if plan.targets.len() == 0 && !plan.multiAddress && ip == loopbackIp() {
         return Selection{port: selectPort(allowed, port)}
     }
-    return Selection{}
+    return selectPolicyNumeric(plan, Target{ip: ip, port: port})
 }
 
 pub fn select6(plan: RoutePlan, ip: Ip6, port: int) -> Selection {
     if !plan.ipv6 { return Selection{} }
     let index = targetIndex6(plan.targets, ip, port)
-    if index == 0 { return Selection{} }
+    if index == 0 { return selectPolicyNumeric(plan, target6(ip, port)) }
     return Selection{port: plan.targets[index - 1].port, targetIndex: index}
 }
 
@@ -394,6 +553,12 @@ pub fn selectNamed(allowed: []int, plan: RoutePlan, host: str, requested: int) -
             return Selection{port: target.port, targetIndex: index}
         }
     }
+    for i in 0..plan.policies.len() {
+        let rule: &PolicyRule = &plan.policies[i]
+        if suffixMatches(host, rule) && selectPort(rule.ports, requested) != 0 {
+            return Selection{port: requested, policyIndex: i + 1, host: host.toString()}
+        }
+    }
     return Selection{}
 }
 
@@ -403,7 +568,7 @@ pub fn selectAuthority(allowed: []int, plan: RoutePlan, authority: str) -> Selec
         if numeric.ip == 0 { return select6(plan, address6(numeric), numeric.port) }
         return selectNumeric(allowed, plan, numeric.ip, numeric.port)
     }
-    if plan.hostAliases.len() == 0 { return Selection{} }
+    if plan.hostAliases.len() == 0 && plan.policies.len() == 0 { return Selection{} }
     let requested = hostnamePort(authority)
     if requested == 0 { return Selection{} }
     let colon = authority.find(":") ?? return Selection{}

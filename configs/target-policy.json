@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "protocol": "http",
+  "listenPort": 1080,
+  "timeoutMs": 10000,
+  "httpForward": true,
+  "dnsResolver": {"ip": "127.0.0.1", "port": 5353, "timeoutMs": 2500},
+  "targetPolicy": [
+    {"cidr": "192.0.2.0/24", "ports": [8080, 8443], "outbound": "direct"},
+    {"domainSuffix": "example.test", "ports": [8080, 8443], "answerCidrs": ["192.0.2.0/24"], "outbound": "direct"}
+  ]
+}

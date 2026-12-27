@@ -2,7 +2,7 @@ name: Proxy Linux CI
 
 on:
   push:
-    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p25-portable-staging, proxy-p28-udp-external-staging, proxy-p29-product-staging, proxy-p31-linux-combined-staging, proxy-p34-remote-auth-staging]
+    branches: [main, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p25-portable-staging, proxy-p28-udp-external-staging, proxy-p29-product-staging, proxy-p31-linux-combined-staging, proxy-p34-remote-auth-staging, proxy-p35-target-policy-staging]
   pull_request:
     branches: [main]
 
@@ -143,6 +143,23 @@ jobs:
             if [[ "$profile" == release ]]; then binary=out/yavo-proxy-release; fi
             python3 -B tests/upstream_remote_loopback.py "$binary" | tee "$E/$profile-upstream-remote.json"
             python3 -B tools/verify-upstream-remote.py "$binary" "$E/$profile-upstream-remote.json" | tee "$E/$profile-upstream-remote-gate.json"
+          done
+      - name: Explicit bounded target policy and DNS/CNAME (Debug and Release)
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/proxy-evidence"
+          perl -c tests/target_policy_native.pl
+          set +e
+          perl tests/target_policy_native.pl "$(readlink /proc/self/ns/net)" "$(readlink /proc/self/ns/user)" "$PWD/out/yavo-proxy-release" "$PWD/out/yavo-proxy-release" > "$E/p35-witness-guard.stdout" 2> "$E/p35-witness-guard.stderr"
+          guard=$?
+          set -e
+          test "$guard" != 0 && test ! -s "$E/p35-witness-guard.stdout"
+          grep -Fq 'refuse outer namespace' "$E/p35-witness-guard.stderr"
+          for profile in debug release; do
+            binary=out/yavo-proxy
+            if [[ "$profile" == release ]]; then binary=out/yavo-proxy-release; fi
+            python3 -B tests/target_policy_loopback.py "$binary" | tee "$E/$profile-target-policy.json"
+            python3 -B tools/verify-target-policy.py "$binary" "$E/$profile-target-policy.json" | tee "$E/$profile-target-policy-gate.json"
           done
       - name: Optional independent Linux documentation-address namespace capability
         run: |

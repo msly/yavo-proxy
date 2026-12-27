@@ -127,7 +127,7 @@ fn dispatchHttp[P: HttpPolicy](client: Stream, allowed: []int, routing: RoutePla
     policy.http(client, routing, decision, early, budget, forwardEnabled)
 }
 
-pub fn servePlainResolved(client: Stream, routing: RoutePlan, selected: int, decision: protocol.Decision,
+pub fn servePlainResolved(client: Stream, routing: RoutePlan, selected: Target, decision: protocol.Decision,
     early: []byte, budget: Budget, forwardEnabled: bool) {
     let end = budget.handshakeEnd
     let tunnel = outbound.connectResolved(routing, selected, end) catch e {
@@ -154,14 +154,14 @@ pub fn servePlainResolved(client: Stream, routing: RoutePlan, selected: int, dec
 pub struct PlainPolicy: HttpPolicy + SocksPolicy {
     fn http(self, client: Stream, routing: RoutePlan, decision: protocol.Decision, early: []byte,
         budget: Budget, forwardEnabled: bool) {
-        let selected = outbound.resolve(routing, decision.targetIndex, decision.dnsIndex, budget.handshakeEnd) catch e {
+        let selected = outbound.resolveRequest(routing, decision.targetIndex, decision.dnsIndex, decision.selection, budget.handshakeEnd) catch e {
             reject(client, gatewayError(e), forwardEnabled)
             return
         }
         servePlainResolved(client, routing, selected, decision, early, budget, forwardEnabled)
     }
     fn socks(self, client: Stream, routing: RoutePlan, decision: socks5.Decision, budget: Budget) {
-        let selected = outbound.resolve(routing, decision.targetIndex, decision.dnsIndex, budget.handshakeEnd) catch _ {
+        let selected = outbound.resolveRequest(routing, decision.targetIndex, decision.dnsIndex, decision.selection, budget.handshakeEnd) catch _ {
             socks5.fail(client, 1)
             return
         }

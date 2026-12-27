@@ -27,7 +27,7 @@ gate = import_module("verify-receipts")
 ROOT = Path(__file__).resolve().parents[1]
 
 FILES = {"yavo-proxy", "README.md", "REFERENCE.md", "LICENSE-YAVO.txt",
-         "LICENSE-NOTICE.txt", "config-v1.json", "config-v2.json", "config-inbounds.json", "config-outbounds.json", "toolchain.lock",
+         "LICENSE-NOTICE.txt", "config-v1.json", "config-v2.json", "config-inbounds.json", "config-outbounds.json", "config-target-policy.json", "toolchain.lock",
          "BUILD-INFO.json", "SHA256SUMS"}
 OPTIONAL = {"NOTICE-YAVO.txt"}
 BODY1 = b"package origin one\0\xff\n"
@@ -408,6 +408,16 @@ def smoke(found, info, temp, evidence=None):
                                   env=env, capture_output=True, timeout=30)
         require(verified.returncode == 0, "extracted remote upstream receipt failed")
         remote_gate = json.loads(verified.stdout)
+        policy_path = remote_path.parent / "target_policy_loopback.stdout"
+        policy = subprocess.run([sys.executable, "-B", str(ROOT/"tests/target_policy_loopback.py"), str(exe)],
+                                cwd=extract, env=env, capture_output=True, timeout=180)
+        policy_path.write_bytes(policy.stdout)
+        (policy_path.parent / "target_policy_loopback.stderr").write_bytes(policy.stderr)
+        require(policy.returncode == 0, "extracted target policy test failed")
+        policy_gate = import_module("verify-target-policy").verify(exe,json.loads(policy.stdout),False)
+        require(policy_gate == info["target_policy"], "exact release policy gate differs after extraction")
+        sample = subprocess.run([str(exe),"--check-config","config-target-policy.json"],cwd=extract,env=env,capture_output=True,timeout=10)
+        require((sample.returncode,sample.stdout,sample.stderr)==(0,b"config=ok\n",b""),"policy example fails offline validation")
         require(sha(exe.read_bytes()) == info["binary_sha256"], "extracted binary changed during test")
         return {"status": "passed", "binary_sha256": info["binary_sha256"], "mode": "0755",
                 "isolation": "fresh extraction; empty HOME; allowlisted child env/PATH; same Linux host, NOT container/chroot",
@@ -415,7 +425,7 @@ def smoke(found, info, temp, evidence=None):
                 "no_compiler_on_child_path": True, "source_files_in_archive": False,
                 "runtime_glibc": os.confstr("CS_GNU_LIBC_VERSION"), "elf_needed": elf_needed, "checks": result,
                 "named_sample_checks": sample_checks, "multi_outbound_sample_checks": multi_checks,
-                "remote_upstream_smoke": remote_gate,
+                "remote_upstream_smoke": remote_gate, "target_policy_smoke":policy_gate,
                 "integration_smoke": {"profiles": additions, "checks": extracted_count,
                     "case_inventory_sha256": gate.inventory_sha256(extracted_cases)}}
     finally:
