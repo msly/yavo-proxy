@@ -233,3 +233,62 @@ proxy 仓库尚未指定许可证。本包为仓库所有者测试自用，未�
 独立的 Linux x86-64 TLS 上游实验入口不在此普通运行包或既有普通 CI 门内。
 如需要实际 TLS 包裹 SOCKS5 上游，查看源码仓库的 native/README.md；不能用普通
 yavo-proxy 命令启用它，也不能将 HTTPS 透传当成代理自身 TLS。需要显式Linux协作SIGINT/SIGTERM停机时，使用独立的统一TLS-capable包及其 `--graceful-stop` 选项；本普通包保持旧信号行为。
+
+## 明确配置你有权使用的远端 SOCKS5 代理
+
+v2 的 `socks5Upstreams` 具名出站现在可显式配置数值上游地址和
+RFC 1929 用户名/密码。以下只是文档示例，两个 IP 属于文档地址，
+并非可连接到互联网的服务。必须换成你明确有权访问的服务、目标和凭据；
+不要把真实凭据提交到 Git、日志或命令行。
+
+```json
+{
+  "version":2,
+  "protocol":"socks5",
+  "listenPort":1080,
+  "timeoutMs":15000,
+  "tcpSession":{"idleMs":60000,"maxSessionMs":3600000},
+  "targets":["198.51.100.20:443"],
+  "routes":{"198.51.100.20:443":"authorized-proxy"},
+  "socks5Upstreams":[{
+    "name":"authorized-proxy",
+    "ip":"192.0.2.10","port":1081,"remote":true,
+    "username":"REPLACE_WITH_YOUR_UPSTREAM_USER",
+    "password":"REPLACE_WITH_YOUR_UPSTREAM_SECRET",
+    "tlsName":"proxy.example.test","tlsCa":"trusted-proxy-ca.pem"
+  }]
+}
+```
+
+保存为权限受限的 `proxy.json`（例如 0600），并在可信配置工作目录
+放置授权的上游 CA 文件。用对应的实际安装包运行：
+
+```sh
+chmod 600 proxy.json
+yavo-proxy-tls --check-config proxy.json
+yavo-proxy-tls --config proxy.json
+```
+
+`--check-config FILE` 只解析现行配置并验证本地 TLS 信任材料，
+成功输出 `config=ok`；不绑定端口、不连接或查询任何 DNS、
+不验证远端在线、密码正确或远端证书实际匹配。正式运行才做真实握手。
+旧普通入口同样支持 `yavo-proxy --check-config FILE`，
+但带 TLS 出站的配置明确拒绝，不能自动降级到明文。
+
+- 非默认上游 IP（包括 `127.0.0.2`、IPv6）必须显式设置
+  `"remote":true`。IPv6 还要求根字段 `"ipv6":true`，IP 写规范
+  数值地址，不带方括号、zone ID 或主机名。独立的目标精确授权、
+  DNS 目标验证和路由规则仍有效；上游本身和目标不是同一个授权表。
+  端口冲突继续保守拒绝；不支持不明确的出站自循环。
+- `username` 与 `password` 必须同时设定，1..255 UTF-8 字节，
+  禁控制字符，用户名也禁冒号。只向这个已选上游提出 USER/PASS 方法，
+  不接受 NOAUTH 选择，不把凭据交给目的应用、其他出站或日志。
+  未设置则沿用原来只支持 NOAUTH 的出站。
+- 普通明文上游的配置删去两个 TLS 字段后用普通 `yavo-proxy`。
+  **RFC1929 明文 SOCKS 上游会发送口令，即使目标应用是 HTTPS。**
+  对需要上游信道保密的场景，用匹配 CA/SNI 的 `yavo-proxy-tls`；
+  TLS 失败不可切回明文或 direct。信任文件相对启动工作目录；
+  不自动选择系统 CA、环境变量、主机名 bootstrap DNS 或备用路由。
+- 当前仍需明确写出每个授权目标数值 endpoint（或旧显式静态/DNS
+  名称授权）。不支持任意目标、订阅导入、HTTP CONNECT 出站、通用 DNS，
+  不改宿主路由。TUN 模式继续使用现有安全隔离方式，未扩大 UDP 授权。

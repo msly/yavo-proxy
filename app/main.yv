@@ -1,4 +1,4 @@
-use std/{args, os}
+use std/{args, io, os}
 use session
 use config
 use route
@@ -9,7 +9,7 @@ use tun_ingress
 
 fn run() -> int {
     let argv = os.args()
-    let usage = "usage: yavo-proxy --upstream-port N [--listen-port N] [--timeout-ms N] [--protocol http|socks5] [--max-dispatch-ms N] [--udp-associate]\n       yavo-proxy --config FILE\n"
+    let usage = "usage: yavo-proxy --upstream-port N [--listen-port N] [--timeout-ms N] [--protocol http|socks5] [--max-dispatch-ms N] [--udp-associate]\n       yavo-proxy --config FILE\n       yavo-proxy --check-config FILE\n"
     if args.isHelp(argv) { return args.writeHelp(usage) }
     if argv.len() >= 2 && argv[1] == "--tun-ingress" {
         if (argv.len() != 4 && (argv.len() != 5 || argv[4] != "--report-routes")) || argv[2].len() == 0 || argv[2].startsWith("-") || (argv[3] != "--tcp-only" && argv[3] != "--udp") {
@@ -21,6 +21,19 @@ fn run() -> int {
             return 2
         }
         return serveTunIngress(settings, argv[3] == "--udp", argv.len() == 5)
+    }
+    if argv.len() >= 2 && argv[1] == "--check-config" {
+        if argv.len() != 3 || argv[2].len() == 0 || argv[2].startsWith("-") { return args.badUsage(usage) }
+        let settings = config.load(argv[2]) catch e {
+            eprintln(format("config: ${e.code} at byte ${e.offset}"))
+            return 2
+        }
+        if route.hasTls(settings.routing) {
+            eprintln("TLS outbounds require yavo-proxy-tls --config FILE")
+            return 2
+        }
+        io.writeAll("config=ok\n") catch _ { return 1 }
+        return 0
     }
     if argv.len() >= 2 && argv[1] == "--config" {
         if argv.len() != 3 || argv[2].len() == 0 || argv[2].startsWith("-") { return args.badUsage(usage) }

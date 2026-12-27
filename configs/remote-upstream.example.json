@@ -1,0 +1,19 @@
+{
+  "version":2,
+  "protocol":"socks5",
+  "listenPort":1080,
+  "timeoutMs":15000,
+  "tcpSession":{"idleMs":60000,"maxSessionMs":3600000},
+  "targets":["198.51.100.20:443"],
+  "routes":{"198.51.100.20:443":"authorized-proxy"},
+  "socks5Upstreams":[{
+    "name":"authorized-proxy",
+    "ip":"192.0.2.10",
+    "port":1081,
+    "remote":true,
+    "username":"REPLACE_WITH_YOUR_UPSTREAM_USER",
+    "password":"REPLACE_WITH_YOUR_UPSTREAM_SECRET",
+    "tlsName":"proxy.example.test",
+    "tlsCa":"trusted-proxy-ca.pem"
+  }]
+}

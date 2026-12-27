@@ -657,3 +657,15 @@ AAAA 9、v2 UDP 9、多入口7、多出站6、防TLS降级1、规则路由5 共3
 同步运行普通和独立 TLS 两个 gate，不触发其它主仓流程。只有实际门通过才上传
 各自候选 tar.gz 及 SHA256SUMS，独立于 always 保留的编译和测试回执。不建 tag、
 Release 或部署，不接触外部代理目标。
+
+### P34：明确授权的远端 SOCKS5 上游
+
+具名 v2 出站可显式指定规范数值地址（`remote:true`；IPv6
+需 `ipv6:true`），可选成对 `username/password` RFC1929 认证；
+旧 localhost/no-auth 合同不变。路由只能选现有授权目标；
+目标与出站端点分离，无隐式 DNS、明文/直连降级。带 TLS 信道
+使用原独立成熟 OpenSSL 产品与 CA/SNI。普通明文 SOCKS 握手会暴露
+RFC1929 口令，即使目的应用使用 HTTPS。见
+[脱敏配置](configs/remote-upstream.example.json) 和
+[日用步骤](QUICKSTART.md)，`--check-config FILE` 只离线检查
+（TLS 产品额外检查 CA 文件），不会访问任何服务。

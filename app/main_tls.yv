@@ -1,6 +1,6 @@
 // Separate explicitly TLS-enabled Linux executable. The ordinary main does
 // not import native.Resource or link an OpenSSL archive.
-use std/{args, fs, net, netserve, os, sync, tcp}
+use std/{args, fs, io, net, netserve, os, sync, tcp}
 use config
 use route
 use relay
@@ -14,6 +14,7 @@ use tls/tls_transport
 use tls/shutdown
 use tls/controlled_startup
 use tun_ingress
+use ip6
 
 struct SecureTunnel {
     tube: Tube
@@ -38,7 +39,11 @@ fn openSecure(encoded: []byte, routing: RoutePlan, selected: int, end: int) -> S
     if hop < 1 || hop > 65535 || route.targetIndex(routing.targets, route.loopbackIp(), hop) != 0 {
         return err(.InvalidArgument)
     }
-    var tube = try tls_transport.open(encoded, hop, end)
+    let spec: &Upstream = &routing.upstreams[target.upstreamIndex - 1]
+    let endpoint = route.upstreamEndpoint(*spec)
+    if endpoint.port != hop || route.targetIndexOf(routing.targets, endpoint) != 0 { return err(.InvalidArgument) }
+    if endpoint.ip == 0 && (!routing.ipv6 || !ip6.valid(route.address6(endpoint))) { return err(.InvalidArgument) }
+    var tube = try tls_transport.openAt(encoded, endpoint, end)
     let bound = try tls_transport.connectSocks(&tube, target, routing, end)
     return SecureTunnel{tube: tube, bound: bound}
 }
@@ -296,7 +301,7 @@ fn controlledMode(path: str, tunMode: bool, report: bool) -> int {
 
 fn run() -> int {
     let argv = os.args()
-    let usage = "usage: yavo-proxy-tls --config FILE --tls-name DNS_NAME --tls-ca RELATIVE_CA_PEM\n       yavo-proxy-tls --config FILE [--graceful-stop]\n"
+    let usage = "usage: yavo-proxy-tls --config FILE --tls-name DNS_NAME --tls-ca RELATIVE_CA_PEM\n       yavo-proxy-tls --config FILE [--graceful-stop]\n       yavo-proxy-tls --check-config FILE\n"
     if args.isHelp(argv) { return args.writeHelp(usage) }
     if argv.len() >= 2 && argv[1] == "--tun-ingress" {
         if (argv.len() != 4 && (argv.len() != 5 || argv[4] != "--report-routes")) || argv[2].len() == 0 || argv[2].startsWith("-") || argv[3] != "--tcp-only" {
@@ -306,6 +311,16 @@ fn run() -> int {
         return controlledMode(argv[2], true, argv.len() == 5)
     }
 
+    if argv.len() >= 2 && argv[1] == "--check-config" {
+        if argv.len() != 3 || argv[2].len() == 0 || argv[2].startsWith("-") { return args.badUsage(usage) }
+        let settings = config.load(argv[2]) catch e {
+            eprintln(format("config: ${e.code} at byte ${e.offset}"))
+            return 2
+        }
+        let _ = prepareTrust(settings) catch code { return code }
+        io.writeAll("config=ok\n") catch _ { return 1 }
+        return 0
+    }
     if argv.len() == 4 && argv[1] == "--config" && argv[3] == "--graceful-stop" &&
         argv[2].len() != 0 && !argv[2].startsWith("-") {
         return controlled(argv[2])

@@ -398,6 +398,16 @@ def smoke(found, info, temp, evidence=None):
             extracted_cases[suite] = actual["cases"]
             additions[suite] = actual["checks"]
         extracted_count = gate.verify_extracted(extracted_cases)
+        remote_path = (evidence if evidence is not None else temp) / "upstream_remote_loopback.stdout"
+        remote = subprocess.run([sys.executable, "-B", str(ROOT / "tests/upstream_remote_loopback.py"), str(exe)],
+                                cwd=extract, env=env, capture_output=True, timeout=120)
+        remote_path.write_bytes(remote.stdout)
+        (remote_path.parent / "upstream_remote_loopback.stderr").write_bytes(remote.stderr)
+        require(remote.returncode == 0, "extracted remote upstream test failed")
+        verified = subprocess.run([sys.executable, "-B", str(ROOT / "tools/verify-upstream-remote.py"), str(exe), str(remote_path)],
+                                  env=env, capture_output=True, timeout=30)
+        require(verified.returncode == 0, "extracted remote upstream receipt failed")
+        remote_gate = json.loads(verified.stdout)
         require(sha(exe.read_bytes()) == info["binary_sha256"], "extracted binary changed during test")
         return {"status": "passed", "binary_sha256": info["binary_sha256"], "mode": "0755",
                 "isolation": "fresh extraction; empty HOME; allowlisted child env/PATH; same Linux host, NOT container/chroot",
@@ -405,6 +415,7 @@ def smoke(found, info, temp, evidence=None):
                 "no_compiler_on_child_path": True, "source_files_in_archive": False,
                 "runtime_glibc": os.confstr("CS_GNU_LIBC_VERSION"), "elf_needed": elf_needed, "checks": result,
                 "named_sample_checks": sample_checks, "multi_outbound_sample_checks": multi_checks,
+                "remote_upstream_smoke": remote_gate,
                 "integration_smoke": {"profiles": additions, "checks": extracted_count,
                     "case_inventory_sha256": gate.inventory_sha256(extracted_cases)}}
     finally:

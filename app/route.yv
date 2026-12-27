@@ -239,11 +239,56 @@ pub struct HostAlias {
     dns: bool = false
 }
 
+// Configured upstream credentials are not exposed as public fields or
+// emitted in diagnostics. The owning values live with the immutable plan.
+pub struct UpstreamLogin {
+    private username: String = ""
+    private secret: String = ""
+}
+
 pub struct Upstream {
     name: String
     port: int
     tlsName: String = ""
     tlsCa: String = ""
+    endpoint: ?Target = none
+    login: ?UpstreamLogin = none
+}
+
+pub fn upstreamLogin(username: sink String, secret: sink String) -> UpstreamLogin {
+    return UpstreamLogin{username: username, secret: secret}
+}
+
+pub fn upstreamMethod(hop: Upstream) -> byte {
+    if let login = hop.login { return 2 }
+    return 0
+}
+
+// RFC1929 bytes, never printed or included in client-facing responses.
+// The configured credentials are independently validated by config.
+pub fn upstreamLoginPacket(hop: Upstream) -> Vec[byte] {
+    if let login = hop.login {
+        let n = login.username.len()
+        let m = login.secret.len()
+        if n < 1 || n > 255 || m < 1 || m > 255 { return [] }
+        var out: Vec[byte] = [1, byte(n)]
+        out.reserve(n + m + 3)
+        for i in 0..n { out.push(login.username[i]) }
+        out.push(byte(m))
+        for i in 0..m { out.push(login.secret[i]) }
+        return out
+    }
+    return []
+}
+
+// A default/legacy upstream stays loopback. An explicit endpoint is
+// constructed only by the strict named-upstream configuration parser.
+pub fn upstreamEndpoint(hop: Upstream) -> Target {
+    if let endpoint = hop.endpoint {
+        if endpoint.port != hop.port { return Target{} }
+        return endpoint
+    }
+    return Target{ip: loopbackIp(), port: hop.port}
 }
 
 pub fn hasTls(plan: RoutePlan) -> bool {

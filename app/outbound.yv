@@ -11,15 +11,19 @@ pub struct Tunnel {
     bound: ?Target = none
 }
 
-fn loopback(port: int) -> Endpoint {
-    return Endpoint{ip: "127.0.0.1".toString(), port: port}
-}
-
-fn handshake(peer: Stream, destination: Target, end: int, multi: bool, allow6: bool) -> Target ! tcp.Error {
-    let greet: Vec[byte] = [5, 1, 0]
+fn handshake(peer: Stream, destination: Target, hop: Upstream, end: int, multi: bool, allow6: bool) -> Target ! tcp.Error {
+    let method = route.upstreamMethod(hop)
+    let greet: Vec[byte] = [5, 1, method]
     try net.write(peer, greet, try relay.remaining(end))
     let selected = try relay.readExact(peer, 2, end)
-    if selected[0] != 5 || selected[1] != 0 { return err(.InvalidArgument) }
+    if selected[0] != 5 || selected[1] != method { return err(.InvalidArgument) }
+    if method == 2 {
+        let credentials = route.upstreamLoginPacket(hop)
+        if credentials.len() == 0 { return err(.InvalidArgument) }
+        try net.write(peer, credentials, try relay.remaining(end))
+        let result = try relay.readExact(peer, 2, end)
+        if result[0] != 1 || result[1] != 0 { return err(.InvalidArgument) }
+    }
 
     let connect = try connectPacket(destination, allow6)
     try net.write(peer, connect, try relay.remaining(end))
@@ -129,7 +133,13 @@ pub fn connectResolved(routing: RoutePlan, selected: int, end: int) -> Tunnel ! 
     if hop < 1 || hop > 65535 || route.targetIndex(routing.targets, route.loopbackIp(), hop) != 0 {
         return err(.InvalidArgument)
     }
-    let peer = try net.connect(loopback(hop), try relay.remaining(end))
-    let bound = try handshake(peer, target, end, routing.multiAddress, routing.ipv6)
+    let spec: &Upstream = &routing.upstreams[target.upstreamIndex - 1]
+    let endpoint = route.upstreamEndpoint(*spec)
+    if endpoint.port != hop || route.targetIndexOf(routing.targets, endpoint) != 0 { return err(.InvalidArgument) }
+    if endpoint.ip == 0 {
+        if !routing.ipv6 || !ip6.valid(route.address6(endpoint)) { return err(.InvalidArgument) }
+    } else if !route.validIp(endpoint.ip) { return err(.InvalidArgument) }
+    let peer = try net.connect(Endpoint{ip: route.addressText(endpoint), port: hop}, try relay.remaining(end))
+    let bound = try handshake(peer, target, *spec, end, routing.multiAddress, routing.ipv6)
     return Tunnel{peer: peer, bound: bound}
 }

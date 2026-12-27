@@ -4,6 +4,7 @@ use std/{native, net, tcp}
 use relay
 use route
 use outbound
+use ip6
 
 pub struct Tube {
     private stream: Stream
@@ -121,13 +122,20 @@ pub fn checkConfig(settings: []byte) -> bool {
 }
 
 pub fn open(settings: []byte, hop: int, end: int) -> Tube ! tcp.Error {
-    if hop < 1 || hop > 65535 { return err(.InvalidArgument) }
+    return openAt(settings, Target{ip: route.loopbackIp(), port: hop}, end)
+}
+
+pub fn openAt(settings: []byte, endpoint: Target, end: int) -> Tube ! tcp.Error {
+    if endpoint.port < 1 || endpoint.port > 65535 { return err(.InvalidArgument) }
+    if endpoint.ip == 0 {
+        if !ip6.valid(route.address6(endpoint)) { return err(.InvalidArgument) }
+    } else if !route.validIp(endpoint.ip) { return err(.InvalidArgument) }
     var slot: ?native.Resource = none
     native.openResource("yavo_native_proxy_tls", settings, &slot) catch _ {
         return err(.InvalidArgument)
     }
     let owner = take(&slot) ?? return err(.InvalidArgument)
-    let stream = try net.connect(Endpoint{ip: "127.0.0.1".toString(), port: hop}, try relay.remaining(end))
+    let stream = try net.connect(Endpoint{ip: route.addressText(endpoint), port: endpoint.port}, try relay.remaining(end))
     var t = Tube{stream: stream, owner: owner, input: [], output: [], cipher: []}
     t.input.reserve(8193)
     t.output.reserve(16384)
@@ -190,10 +198,20 @@ pub fn readExact(t: inout Tube, need: int, end: int) -> Vec[byte] ! tcp.Error {
 }
 
 pub fn connectSocks(t: inout Tube, target: Target, routing: RoutePlan, end: int) -> Target ! tcp.Error {
-    let greet: Vec[byte] = [5, 1, 0]
+    if target.upstreamIndex < 1 || target.upstreamIndex > routing.upstreams.len() { return err(.InvalidArgument) }
+    let hop: &Upstream = &routing.upstreams[target.upstreamIndex - 1]
+    let method = route.upstreamMethod(*hop)
+    let greet: Vec[byte] = [5, 1, method]
     try write(&t, greet, end)
     let selected = try readExact(&t, 2, end)
-    if selected[0] != 5 || selected[1] != 0 { return err(.InvalidArgument) }
+    if selected[0] != 5 || selected[1] != method { return err(.InvalidArgument) }
+    if method == 2 {
+        let credentials = route.upstreamLoginPacket(*hop)
+        if credentials.len() == 0 { return err(.InvalidArgument) }
+        try write(&t, credentials, end)
+        let result = try readExact(&t, 2, end)
+        if result[0] != 1 || result[1] != 0 { return err(.InvalidArgument) }
+    }
     let packet = try outbound.connectPacket(target, routing.ipv6)
     try write(&t, packet, end)
     let header = try readExact(&t, 4, end)

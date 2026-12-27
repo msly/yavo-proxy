@@ -87,10 +87,20 @@ def main(a):
                 "extracted TLS binary or case identity drift: "+suite)
         actual_cases[suite]=rec["cases"]
     tls_gate.validate_cases(actual_cases)
+    remote_path=a.work/"upstream-remote.stdout"
+    remote=subprocess.run([sys.executable,"-B",ROOT/"tests/upstream_remote_loopback.py",binary,"--tls"],
+                          cwd=root,env=env,capture_output=True,timeout=180)
+    remote_path.write_bytes(remote.stdout);(a.work/"upstream-remote.stderr").write_bytes(remote.stderr)
+    require(remote.returncode==0,"independent extracted remote TLS suite failed")
+    verified=subprocess.run([sys.executable,"-B",ROOT/"tools/verify-upstream-remote.py",binary,remote_path,"--tls"],
+                            env=env,capture_output=True,timeout=30)
+    require(verified.returncode==0,"extracted remote TLS receipt failed")
+    remote_gate=json.loads(verified.stdout)
     result={"status":"passed","archive_sha256":archive_hash,"binary_sha256":build["binary_sha256"],
             "checks":sum(len(v) for v in actual_cases.values()),
             "suites":{k:len(v) for k,v in actual_cases.items()},
             "case_inventory_sha256":tls_gate.case_hash(actual_cases),
+            "remote_upstream_smoke":remote_gate,
             "scope":"same Linux host, fresh extraction, empty HOME, only curl/openssl on PATH; not a container or another OS"}
     print(json.dumps(result,sort_keys=True))
 

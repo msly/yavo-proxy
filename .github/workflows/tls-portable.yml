@@ -1,7 +1,7 @@
 name: Explicit portable TLS Linux candidate
 on:
   push:
-    branches: [proxy-p30-tls-portable-staging, proxy-p31-linux-combined-staging]
+    branches: [proxy-p30-tls-portable-staging, proxy-p31-linux-combined-staging, proxy-p34-remote-auth-staging]
 permissions:
   contents: read
 env:
@@ -85,6 +85,13 @@ jobs:
           E="$RUNNER_TEMP/tls-portable-evidence"
           python3 -B tests/tls_tun_ingress_loopback.py "$W/yavo-proxy-tls" | tee "$E/tls-tun-ingress.json"
           python3 -B -c 'import json,sys; d,r=[json.load(open(p)) for p in sys.argv[1:]]; assert d["status"]==r["status"]=="passed" and d["checks"]==7 and d["binary_sha256"]==r["binary_sha256"]' "$E/tls-tun-ingress.json" "$E/portable-tls-gate.json"
+      - name: Explicit remote authenticated upstreams on the same static release
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/tls-portable-build"
+          E="$RUNNER_TEMP/tls-portable-evidence"
+          python3 -B tests/upstream_remote_loopback.py "$W/yavo-proxy-tls" --tls | tee "$E/p34-remote-upstream.json"
+          python3 -B tools/verify-upstream-remote.py "$W/yavo-proxy-tls" "$E/p34-remote-upstream.json" --tls | tee "$E/p34-remote-gate.json"
       - name: Actual portable candidate archive (native external platform gate still required)
         run: |
           set -euo pipefail
@@ -93,7 +100,7 @@ jobs:
           B="$RUNNER_TEMP/tls-portable-package"
           mkdir -m700 "$B" "$B/yavo-proxy-tls-portable"
           P="$B/yavo-proxy-tls-portable"
-          cp "$W/yavo-proxy-tls" "$W/portable-tls-build.json" "$W/LICENSE-OPENSSL.txt" "$W/OPENSSL-SOURCE-NOTICES.txt" "$W/elf.stdout" "$W/source-signature.stdout" "$E/portable-tls-gate.json" "$E/tls-tun-ingress.json" "$P/"
+          cp "$W/yavo-proxy-tls" "$W/portable-tls-build.json" "$W/LICENSE-OPENSSL.txt" "$W/OPENSSL-SOURCE-NOTICES.txt" "$W/elf.stdout" "$W/source-signature.stdout" "$E/portable-tls-gate.json" "$E/tls-tun-ingress.json" "$E/p34-remote-upstream.json" "$P/"
           cp native/tls-portable-lock.json LICENSE-NOTICE.txt "$P/"
           cp ../compiler-src/LICENSE "$P/LICENSE-YAVO.txt"
           cp "$(dirname "$PROXY_TLS_ZIG")/LICENSE" "$P/LICENSE-ZIG.txt"
@@ -117,6 +124,11 @@ jobs:
           tar -xzf "${archives[0]}" -C "$S"
           (cd "$S/yavo-proxy-tls-portable"; sha256sum -c SHA256SUMS)
           env -i PATH=/usr/bin:/bin HOME="$S/home" LANG=C.UTF-8 "$S/yavo-proxy-tls-portable/yavo-proxy-tls" --help
+          mkdir -m700 "$S/tmp"
+          E="$RUNNER_TEMP/tls-portable-evidence"
+          env -i PATH=/usr/bin:/bin HOME="$S/home" TMPDIR="$S/tmp" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 \
+            /usr/bin/python3 -B tests/upstream_remote_loopback.py "$S/yavo-proxy-tls-portable/yavo-proxy-tls" --tls | tee "$E/p34-remote-extracted.json"
+          python3 -B tools/verify-upstream-remote.py "$S/yavo-proxy-tls-portable/yavo-proxy-tls" "$E/p34-remote-extracted.json" --tls | tee "$E/p34-remote-extracted-gate.json"
       - name: Upload actual tested portable binary and notices
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

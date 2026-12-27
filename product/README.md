@@ -122,3 +122,15 @@ BUILD-INFO.json, native-verification.json, ordinary/, mature-helper/
 and launcher/ (and portable-tls/ when included) record exact tested component identity, actual native
 results and dependency source/licenses. SHA256 is an integrity check,
 not an independent code-signing claim.
+
+### 日用显式远端 SOCKS5 和离线配置预检
+
+普通和 TLS 产品支持具名上游规范数值 IP、显式 `remote:true`
+（IPv6 另设 `ipv6:true`）及 RFC1929 `username/password`。
+每个目的地仍需独立明确授权，失败不自动切换。
+`yavo-proxy --check-config FILE` 和 `yavo-proxy-tls --check-config FILE`
+会在不打开监听、不连接网络的前提下校验配置（TLS 版本还验证本地 CA
+材料）；不保证绑定可用、上游在线或密码正确。明文上游的 RFC1929
+口令不加密；HTTPS 目标不会保护代理握手，需保密时选 TLS 上游。
+脱敏配置和详细约束见随包 ordinary/README.md。保持配置私有，不存入
+命令行/日志。旧 TUN/UDP、授权目标和隔离边界不变。

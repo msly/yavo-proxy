@@ -2,7 +2,7 @@ name: TLS upstream candidate (opt-in Linux)
 
 on:
   push:
-    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p28-udp-external-staging, proxy-p30-tls-portable-staging, proxy-p31-linux-combined-staging]
+    branches: [tls-p16-net12-staging, proxy-p19-integration-staging, proxy-p21-outbounds-staging, proxy-p22-unified-staging, proxy-p23-graceful-staging, proxy-p24-rules-staging, proxy-p28-udp-external-staging, proxy-p30-tls-portable-staging, proxy-p31-linux-combined-staging, proxy-p34-remote-auth-staging]
   workflow_dispatch:
 
 permissions:
@@ -213,6 +213,15 @@ jobs:
           assert d["binary_sha256"]==json.loads((p/"release.json").read_text())["binary_sha256"]
           assert r["binary_sha256"]==json.loads((p/"san.json").read_text())["binary_sha256"]
           PYCODE
+      - name: Explicit remote authenticated TLS paths and offline trust preflight
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/tls-evidence"
+          python3 -B tests/upstream_remote_loopback.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" --tls | tee "$E/upstream-remote-release.json"
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+            python3 -B tests/upstream_remote_loopback.py "$RUNNER_TEMP/tls-san/proxy-tls-san" --tls | tee "$E/upstream-remote-san.json"
+          python3 -B tools/verify-upstream-remote.py "$RUNNER_TEMP/tls-build/yavo-proxy-tls" "$E/upstream-remote-release.json" --tls | tee "$E/upstream-remote-release-gate.json"
+          python3 -B tools/verify-upstream-remote.py "$RUNNER_TEMP/tls-san/proxy-tls-san" "$E/upstream-remote-san.json" --tls | tee "$E/upstream-remote-san-gate.json"
       - name: Package the same actual tested TLS binary and verify fresh extraction
         run: |
           set -euo pipefail

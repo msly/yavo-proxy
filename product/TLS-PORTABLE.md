@@ -42,3 +42,13 @@ includes that fixture correction. No product JSON contract was relaxed.
 The first original failure and corrected raw receipts are preserved
 separately. This does not assert that every Linux distribution or ISA is
 supported.
+
+P34 具名上游支持显式 `remote:true` + 规范数值 IPv4/IPv6，
+以及成对的 `username/password` RFC1929 验证。
+这不是任意目标授权：仅现有 targets/route 内的实际端点允许访问。
+`yavo-proxy-tls --check-config FILE` 只离线解析且验证本地 CA/SNI
+设置格式，不拨号、不绑定、不证明远端身份/密码正确。运行时仍执行
+CA/SAN/SNI 和 RFC1929 验证，任何失败不得回退。
+普通 SOCKS 上游会明文传输认证口令，即使目标是 HTTPS；TLS 信道验证
+完成后才向该指定上游发送认证。详见普通包 QUICKSTART 的脱敏配置，
+实际凭据应仅保留在操作者私有文件。
